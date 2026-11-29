@@ -1,3 +1,5 @@
+## v0.4.42 - 2026-11-29
+
 # `go-huggingface` Changelog
 
 ## Unreleased
