@@ -53,6 +53,7 @@ type Pattern struct {
 type PreTokenizer struct {
 	Type           string         `json:"type"`
 	AddPrefixSpace bool           `json:"add_prefix_space"`
+	TrimOffsets    *bool          `json:"trim_offsets"` // Parsed for ByteLevel JSON parity; trimming is performed by the post-processor.
 	UseRegex       *bool          `json:"use_regex"`
 	PreTokenizers  []PreTokenizer `json:"pretokenizers"`
 	Pattern        *Pattern       `json:"pattern"`
@@ -64,7 +65,7 @@ type PreTokenizer struct {
 }
 
 // PostProcessor represents the post-processor configuration.
-// Supports TemplateProcessing, BertProcessing, and RobertaProcessing types.
+// Supports TemplateProcessing, BertProcessing, RobertaProcessing, ByteLevel, and Sequence types.
 type PostProcessor struct {
 	Type          string                          `json:"type"`
 	Single        []PostProcItem                  `json:"single"`
@@ -74,6 +75,13 @@ type PostProcessor struct {
 	// Format in JSON: ["[SEP]", 102] — a [token_string, token_id] tuple.
 	Sep json.RawMessage `json:"sep"`
 	Cls json.RawMessage `json:"cls"`
+	// TrimOffsets and AddPrefixSpace are used by RobertaProcessing and ByteLevel post-processors.
+	// Both default to true when omitted, matching HuggingFace tokenizers.
+	TrimOffsets    *bool `json:"trim_offsets"`
+	AddPrefixSpace *bool `json:"add_prefix_space"`
+	UseRegex       *bool `json:"use_regex"`
+	// Processors is used by Sequence post-processors.
+	Processors []PostProcessor `json:"processors"`
 }
 
 // PostProcItem is a tagged union item in TemplateProcessing templates.

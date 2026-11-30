@@ -1,4 +1,7 @@
 - 2026/11/30:
+  - `tokenizers/hftokenizer` (#91):
+    - Fixed `ByteLevel` pre-tokenizer offset tracking (`byteLevelPreTokenizeWithOffsets` and `byteLevelEncodeNoSplit`) so every UTF-8 byte of GPT-2 mapped characters (such as 2-byte `Ġ`, `Ċ`, and multi-byte UTF-8 characters) maps back to the original byte span instead of falling back to remapped byte lengths that shifted spans and exceeded input bounds. Also preserved the segment's starting offset when `add_prefix_space` prepends a space after an added token.
+    - Implemented `trim_offsets` and `add_prefix_space` support in `RobertaProcessing`, `ByteLevel`, and `Sequence` post-processors (matching HuggingFace `tokenizers`' `byte_level::process_offsets`), and applied post-processor offset trimming in `EncodeWithAnnotations` even when `AddSpecialTokens` is `false`.
   - `tokenizers/hftokenizer` (#90):
     - Fixed `BertNormalizer` `clean_text` character filtering to drop Unicode General Category Other (`Cc`, `Cf`, `Co`) except `\t`/`\n`/`\r` via `isUnicodeOther` / `isBertControl`, matching Hugging Face `tokenizers` (`unicode_categories::is_other`) so format characters such as soft hyphen (`U+00AD`), zero-width space (`U+200B`), and left-to-right mark (`U+200E`) are stripped instead of producing `[UNK]`.
     - Fixed `BertNormalizer` parity bugs: respected `n.CleanText` in `applyBertNormalizerWithOffsets`, removed unconditional/duplicate CJK space padding from `cleanText`, and expanded `isWhitespace` from `unicode.Zs` to `unicode.Z` so `U+2028` (`Zl`) and `U+2029` (`Zp`) normalize to `' '`.

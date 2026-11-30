@@ -92,7 +92,7 @@ Manages downloading and access to HuggingFace repositories.
   - `SpecialTokenID(SpecialToken) (int, error)`: Standardized lookup for `[BOS]`, `[EOS]`, `[PAD]`, `[UNK]`, `[MASK]`, `[CLS]`.
 - **`hftokenizer`**:
   - Pure Go implementation that unmarshals `tokenizer.json`, or builds directly from embedded GGUF `tokenizer.ggml.*` metadata via `NewFromGGUF(config, GGUFTokenizerParams)` (supporting BERT WordPiece with `llama.cpp` `\u2581` PhantomSpace normalization, ByteLevel BPE, and SentencePiece Unigram).
-  - Handles normalizers (BERT normalizer, lowercase, strip accents, replace), pre-tokenizers (whitespace, ByteLevel, Metaspace, BertPreTokenizer), models (BPE with byte fallback, WordPiece with `##` prefix, Unigram with Viterbi search), and post-processors (TemplateProcessing, BertProcessing, RobertaProcessing).
+  - Handles normalizers (BERT normalizer, lowercase, strip accents, replace), pre-tokenizers (whitespace, ByteLevel, Metaspace, BertPreTokenizer), models (BPE with byte fallback, WordPiece with `##` prefix, Unigram with Viterbi search), and post-processors (TemplateProcessing, BertProcessing, RobertaProcessing, ByteLevel, Sequence, including `trim_offsets`).
 - **`tokenizers/bucket`**:
   - Asynchronously batches streamed sentences into discrete length buckets to minimize zero-padding overhead in neural network inputs.
   - Strategies:

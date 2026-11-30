@@ -105,3 +105,104 @@ func TestMetaspacePreTokenizeSpans(t *testing.T) {
 		t.Errorf("subword world: span %v, want {6 11}", got)
 	}
 }
+
+func TestByteLevelPreTokenizeSpans(t *testing.T) {
+	tests := []struct {
+		name           string
+		text           string
+		start          int
+		addPrefixSpace bool
+		useRegex       bool
+		want           []api.TokenSpan
+	}{
+		{
+			name:     "sentence without prefix space",
+			text:     "I has three cats",
+			useRegex: true,
+			want:     []api.TokenSpan{{Start: 0, End: 1}, {Start: 1, End: 5}, {Start: 5, End: 11}, {Start: 11, End: 16}},
+		},
+		{
+			name:           "sentence with prefix space",
+			text:           "I has three cats",
+			addPrefixSpace: true,
+			useRegex:       true,
+			want:           []api.TokenSpan{{Start: 0, End: 1}, {Start: 1, End: 5}, {Start: 5, End: 11}, {Start: 11, End: 16}},
+		},
+		{
+			name:     "multi-byte UTF-8",
+			text:     "I café 日本",
+			useRegex: true,
+			want:     []api.TokenSpan{{Start: 0, End: 1}, {Start: 1, End: 7}, {Start: 7, End: 14}},
+		},
+		{
+			name:     "multiple spaces",
+			text:     "a  b",
+			useRegex: true,
+			want:     []api.TokenSpan{{Start: 0, End: 1}, {Start: 1, End: 2}, {Start: 2, End: 4}},
+		},
+		{
+			name:           "segment starting after added token",
+			text:           "hello world",
+			start:          5,
+			addPrefixSpace: true,
+			useRegex:       true,
+			want:           []api.TokenSpan{{Start: 5, End: 10}, {Start: 10, End: 16}},
+		},
+		{
+			name:     "no split with spaces and newline",
+			text:     " hi\ncafé",
+			useRegex: false,
+			want:     []api.TokenSpan{{Start: 0, End: 9}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useRegex := tt.useRegex
+			tok := &Tokenizer{
+				tokenizer: &TokenizerJSON{
+					PreTokenizer: &PreTokenizer{
+						Type:           "ByteLevel",
+						AddPrefixSpace: tt.addPrefixSpace,
+						UseRegex:       &useRegex,
+					},
+				},
+			}
+			offsets := identityOffsets(len(tt.text))
+			for i := range offsets {
+				offsets[i] += tt.start
+			}
+			words := tok.preTokenizeWithOffsets(tt.text, offsets)
+			if len(words) != len(tt.want) {
+				t.Fatalf("%q: got %d words, want %d: %+v", tt.text, len(words), len(tt.want), words)
+			}
+			for i, w := range words {
+				if len(w.offsets) != len(w.text) {
+					t.Errorf("%q word %q: len(offsets)=%d != len(text)=%d", tt.text, w.text, len(w.offsets), len(w.text))
+				}
+				if got := w.spanForSubword(0, len(w.text)); got != tt.want[i] {
+					t.Errorf("%q word %q: span %v, want %v", tt.text, w.text, got, tt.want[i])
+				}
+			}
+		})
+	}
+
+	// Subword spans inside a single ByteLevel word, including multi-byte UTF-8 characters.
+	// " café" -> "ĠcafÃ©" (Ġ: 2B, c: 1B, a: 1B, f: 1B, Ã: 2B, ©: 2B; total 9 bytes).
+	w := byteLevelPreTokenizeWithOffsets("I café", identityOffsets(len("I café")))[1]
+	if got := w.spanForSubword(0, 2); got != (api.TokenSpan{Start: 1, End: 2}) {
+		t.Errorf("subword Ġ: span %v, want {1 2}", got)
+	}
+	if got := w.spanForSubword(2, 5); got != (api.TokenSpan{Start: 2, End: 5}) {
+		t.Errorf("subword caf: span %v, want {2 5}", got)
+	}
+	if got := w.spanForSubword(5, 7); got != (api.TokenSpan{Start: 5, End: 7}) {
+		t.Errorf("subword Ã (first byte of é): span %v, want {5 7}", got)
+	}
+	if got := w.spanForSubword(7, 9); got != (api.TokenSpan{Start: 5, End: 7}) {
+		t.Errorf("subword © (second byte of é): span %v, want {5 7}", got)
+	}
+	if got := w.spanForSubword(5, 9); got != (api.TokenSpan{Start: 5, End: 7}) {
+		t.Errorf("subword Ã©: span %v, want {5 7}", got)
+	}
+}

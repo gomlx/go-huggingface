@@ -1,28 +1,27 @@
 package hftokenizer
 
 import (
+	"unicode"
+	"unicode/utf8"
+
 	"github.com/gomlx/go-huggingface/tokenizers/api"
 )
 
-// applyPostProcessor applies the post_processor to add special tokens
-// (e.g., [CLS] prefix and [SEP] suffix for BERT-style models).
-// This matches the Rust tokenizer's addSpecialTokens=true behavior.
+// applyPostProcessor applies the post_processor to trim offsets and/or add special tokens
+// (e.g., [CLS] prefix and [SEP] suffix for BERT-style models, or ByteLevel/Roberta offset trimming).
+// This matches HuggingFace's PostProcessor::process(encoding, add_special_tokens) behavior:
+// offset trimming (e.g. RobertaProcessing and ByteLevel) runs even when addSpecialTokens is false.
 //
-// Supported types: TemplateProcessing, BertProcessing, RobertaProcessing.
-// As a fallback, this also injects configured bos/eos tokens from tokenizer_config.json
-func (t *Tokenizer) applyPostProcessor(ids []int, spans []api.TokenSpan) ([]int, []api.TokenSpan, []int) {
+// Supported types: TemplateProcessing, BertProcessing, RobertaProcessing, ByteLevel, Sequence.
+// As a fallback when addSpecialTokens is true, this also injects configured bos/eos tokens
+// from tokenizer_config.json.
+func (t *Tokenizer) applyPostProcessor(ids []int, spans []api.TokenSpan, addSpecialTokens bool) ([]int, []api.TokenSpan, []int) {
 	outIDs := ids
 	outSpans := spans
 	var outSpecial []int
 
-	pp := t.tokenizer.PostProcessor
-	if pp != nil {
-		switch pp.Type {
-		case "TemplateProcessing":
-			outIDs, outSpans, outSpecial = t.applyTemplateProcessing(pp, ids, spans)
-		case "BertProcessing", "RobertaProcessing":
-			outIDs, outSpans, outSpecial = t.applyBertProcessing(pp, ids, spans)
-		}
+	if pp := t.tokenizer.PostProcessor; pp != nil {
+		outIDs, outSpans, outSpecial = t.applySinglePostProcessor(pp, outIDs, outSpans, outSpecial, addSpecialTokens)
 	}
 
 	// Prepare outSpecial mask if it hasn't been instantiated
@@ -30,7 +29,7 @@ func (t *Tokenizer) applyPostProcessor(ids []int, spans []api.TokenSpan) ([]int,
 		outSpecial = make([]int, len(outIDs))
 	}
 
-	if t.config != nil {
+	if addSpecialTokens && t.config != nil {
 		if t.config.AddBosToken && t.bosID >= 0 {
 			if len(outIDs) == 0 || outIDs[0] != t.bosID {
 				outIDs = append([]int{t.bosID}, outIDs...)
@@ -50,10 +49,112 @@ func (t *Tokenizer) applyPostProcessor(ids []int, spans []api.TokenSpan) ([]int,
 	return outIDs, outSpans, outSpecial
 }
 
+func (t *Tokenizer) applySinglePostProcessor(pp *PostProcessor, ids []int, spans []api.TokenSpan, specialMask []int, addSpecialTokens bool) ([]int, []api.TokenSpan, []int) {
+	switch pp.Type {
+	case "TemplateProcessing":
+		if !addSpecialTokens {
+			return ids, spans, specialMask
+		}
+		return t.applyTemplateProcessing(pp, ids, spans, specialMask)
+	case "BertProcessing":
+		if !addSpecialTokens {
+			return ids, spans, specialMask
+		}
+		return t.applyBertProcessing(pp, ids, spans, specialMask)
+	case "RobertaProcessing":
+		if pp.TrimOffsets == nil || *pp.TrimOffsets {
+			addPrefixSpace := pp.AddPrefixSpace == nil || *pp.AddPrefixSpace
+			spans = t.trimByteLevelOffsets(ids, spans, addPrefixSpace)
+		}
+		if !addSpecialTokens {
+			return ids, spans, specialMask
+		}
+		return t.applyBertProcessing(pp, ids, spans, specialMask)
+	case "ByteLevel":
+		if pp.TrimOffsets == nil || *pp.TrimOffsets {
+			addPrefixSpace := pp.AddPrefixSpace == nil || *pp.AddPrefixSpace
+			spans = t.trimByteLevelOffsets(ids, spans, addPrefixSpace)
+		}
+		return ids, spans, specialMask
+	case "Sequence":
+		outIDs, outSpans, outSpecial := ids, spans, specialMask
+		for i := range pp.Processors {
+			outIDs, outSpans, outSpecial = t.applySinglePostProcessor(&pp.Processors[i], outIDs, outSpans, outSpecial, addSpecialTokens)
+		}
+		return outIDs, outSpans, outSpecial
+	default:
+		return ids, spans, specialMask
+	}
+}
+
+// trimByteLevelOffsets trims leading and trailing spaces from ByteLevel token spans,
+// matching HuggingFace tokenizers' byte_level::process_offsets.
+func (t *Tokenizer) trimByteLevelOffsets(ids []int, spans []api.TokenSpan, addPrefixSpace bool) []api.TokenSpan {
+	if len(spans) == 0 {
+		return spans
+	}
+	byteLevelSpace := byteToUnicode[' ']
+	trimmed := make([]api.TokenSpan, len(spans))
+	copy(trimmed, spans)
+
+	for i := 0; i < len(ids) && i < len(trimmed); i++ {
+		span := trimmed[i]
+		if span.Start < 0 || span.End < 0 {
+			continue
+		}
+		tok := t.idToToken[ids[i]]
+		if tok == "" {
+			continue
+		}
+
+		leadingCount := 0
+		leadingBytes := 0
+		for _, r := range tok {
+			if r == byteLevelSpace {
+				leadingCount++
+				leadingBytes++
+			} else if unicode.IsSpace(r) {
+				leadingCount++
+				leadingBytes += utf8.RuneLen(r)
+			} else {
+				break
+			}
+		}
+
+		trailingBytes := 0
+		for rest := tok; len(rest) > 0; {
+			r, size := utf8.DecodeLastRuneInString(rest)
+			if r == byteLevelSpace {
+				trailingBytes++
+			} else if unicode.IsSpace(r) {
+				trailingBytes += utf8.RuneLen(r)
+			} else {
+				break
+			}
+			rest = rest[:len(rest)-size]
+		}
+
+		if leadingBytes > 0 {
+			isFirst := i == 0 || span.Start == 0
+			if isFirst && addPrefixSpace && leadingCount == 1 {
+				// Do not strip the single synthetic leading space added by add_prefix_space.
+				leadingBytes = 0
+			}
+			span.Start = min(span.Start+leadingBytes, span.End)
+		}
+		if trailingBytes > 0 && span.End >= trailingBytes {
+			span.End = max(span.End-trailingBytes, span.Start)
+		}
+		trimmed[i] = span
+	}
+
+	return trimmed
+}
+
 // applyTemplateProcessing handles TemplateProcessing post-processors.
-func (t *Tokenizer) applyTemplateProcessing(pp *PostProcessor, ids []int, spans []api.TokenSpan) ([]int, []api.TokenSpan, []int) {
+func (t *Tokenizer) applyTemplateProcessing(pp *PostProcessor, ids []int, spans []api.TokenSpan, specialMask []int) ([]int, []api.TokenSpan, []int) {
 	if len(pp.Single) == 0 {
-		return ids, spans, nil
+		return ids, spans, specialMask
 	}
 
 	var outIDs []int
@@ -73,8 +174,12 @@ func (t *Tokenizer) applyTemplateProcessing(pp *PostProcessor, ids []int, spans 
 		} else if item.Sequence != nil {
 			outIDs = append(outIDs, ids...)
 			outSpans = append(outSpans, spans...)
-			for range ids {
-				outSpecial = append(outSpecial, 0)
+			if len(specialMask) == len(ids) {
+				outSpecial = append(outSpecial, specialMask...)
+			} else {
+				for range ids {
+					outSpecial = append(outSpecial, 0)
+				}
 			}
 		}
 	}
@@ -84,12 +189,12 @@ func (t *Tokenizer) applyTemplateProcessing(pp *PostProcessor, ids []int, spans 
 
 // applyBertProcessing handles BertProcessing and RobertaProcessing post-processors.
 // Format: {"type": "BertProcessing", "sep": ["[SEP]", 102], "cls": ["[CLS]", 101]}
-func (t *Tokenizer) applyBertProcessing(pp *PostProcessor, ids []int, spans []api.TokenSpan) (outIDs []int, outSpans []api.TokenSpan, outSpecialMask []int) {
+func (t *Tokenizer) applyBertProcessing(pp *PostProcessor, ids []int, spans []api.TokenSpan, specialMask []int) (outIDs []int, outSpans []api.TokenSpan, outSpecialMask []int) {
 	clsID, hasCLS := parseTokenIDTuple(pp.Cls)
 	sepID, hasSEP := parseTokenIDTuple(pp.Sep)
 
 	if !hasCLS && !hasSEP {
-		return ids, spans, nil
+		return ids, spans, specialMask
 	}
 
 	syntheticSpan := api.TokenSpan{Start: -1, End: -1}
@@ -105,8 +210,12 @@ func (t *Tokenizer) applyBertProcessing(pp *PostProcessor, ids []int, spans []ap
 	}
 	outIDs = append(outIDs, ids...)
 	outSpans = append(outSpans, spans...)
-	for range ids {
-		outSpecialMask = append(outSpecialMask, 0)
+	if len(specialMask) == len(ids) {
+		outSpecialMask = append(outSpecialMask, specialMask...)
+	} else {
+		for range ids {
+			outSpecialMask = append(outSpecialMask, 0)
+		}
 	}
 	if hasSEP {
 		outIDs = append(outIDs, sepID)
