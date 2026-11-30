@@ -1,4 +1,6 @@
 - 2026/11/30:
+  - `tokenizers/hftokenizer` (#94):
+    - Updated `ByteLevel` pre-tokenization with `use_regex: true` (`byteLevelPreTokenizeWithOffsets`) to split input using HuggingFace's GPT-2 regex (`'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`, with Unicode `White_Space` and `\s+(?!\S)` lookahead emulation) before byte remapping, preventing BPE merges across letter/number/punctuation/contraction boundaries while preserving no-split behavior when `use_regex: false`.
   - `modeltests`, `docs/ModelTests.md`:
     - Switched `kvcache_parity` to teacher-forced multi-step logit parity (single-pass causal naive forward vs. KV-cache prefill + forced single-token decode steps), asserting full-vocabulary cosine similarity, max abs diff, and top-1 agreement whenever logit margin exceeds `top1_margin_tolerance`.
     - Replaced free-running `greedy_generate` with `teacher_forced_generate`, feeding each golden `greedy_token_ids[k-1]` into step `k` and asserting both per-step logit gap (`max(logits) - logits[wantID] <= 2 * logit_max_abs_diff`) and minimum exact top-1 match count, preventing 1-ULP BFloat16 near-ties from cascading across subsequent tokens.

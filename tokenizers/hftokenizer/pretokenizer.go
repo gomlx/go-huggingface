@@ -214,56 +214,87 @@ func appendByteLevelRune(dst *strings.Builder, offsets *[]int, text string, norm
 	}
 }
 
+// byteLevelGPT2Re implements HuggingFace's ByteLevel pre-tokenizer regex:
+//
+//	's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
+//
+// Two adjustments bridge Go's RE2 engine to Rust's onig/fancy-regex used by HuggingFace tokenizers:
+//  1. RE2's \s is ASCII-only ([\t\n\f\r ]), whereas Rust's \s matches Unicode White_Space
+//     ([\t\n\x0b\f\r \x{85}\p{Z}]).
+//  2. RE2 does not support negative lookahead (?!\S), so \s+(?!\S)|\s+ is rewritten to a named
+//     capturing group (?P<ws_not_S>...) whose trailing whitespace rune is trimmed in
+//     byteLevelPreTokenizeWithOffsets when at least two whitespace runes precede a non-whitespace rune.
+var (
+	byteLevelGPT2Re = regexp.MustCompile(
+		`'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\t\n\x0b\f\r \x{85}\p{Z}\p{L}\p{N}]+|(?P<ws_not_S>[\t\n\x0b\f\r \x{85}\p{Z}]+)`,
+	)
+	byteLevelGPT2WSGroupIdx = byteLevelGPT2Re.SubexpIndex("ws_not_S")
+)
+
+// encodeByteLevelSpan encodes text[start:end] using the GPT-2 byte-to-unicode table and
+// tracks per-byte original offsets.
+func encodeByteLevelSpan(text string, normOffsets []int, start, end int) wordWithOffset {
+	var current strings.Builder
+	currentOffsets := make([]int, 0, end-start)
+	for i := start; i < end; {
+		_, runeLen := utf8.DecodeRuneInString(text[i:end])
+		appendByteLevelRune(&current, &currentOffsets, text, normOffsets, i, runeLen)
+		i += runeLen
+	}
+	return wordWithOffset{
+		text:    current.String(),
+		start:   currentOffsets[0],
+		end:     currentOffsets[len(currentOffsets)-1] + 1,
+		offsets: currentOffsets,
+	}
+}
+
 // byteLevelEncodeNoSplit maps bytes to GPT-2 byte-level unicode characters without splitting on spaces.
 // Used when ByteLevel has use_regex: false (e.g., after a Split pre-tokenizer in Qwen/Llama-3/DeepSeek).
 func byteLevelEncodeNoSplit(text string, normOffsets []int) []wordWithOffset {
 	if len(text) == 0 {
 		return nil
 	}
-	var current strings.Builder
-	currentOffsets := make([]int, 0, len(text))
-	for i := 0; i < len(text); {
-		_, runeLen := utf8.DecodeRuneInString(text[i:])
-		appendByteLevelRune(&current, &currentOffsets, text, normOffsets, i, runeLen)
-		i += runeLen
-	}
-	return []wordWithOffset{{
-		text:    current.String(),
-		start:   currentOffsets[0],
-		end:     currentOffsets[len(currentOffsets)-1] + 1,
-		offsets: currentOffsets,
-	}}
+	return []wordWithOffset{encodeByteLevelSpan(text, normOffsets, 0, len(text))}
 }
 
-// byteLevelPreTokenizeWithOffsets handles byte-level BPE pre-tokenization with offsets.
+// byteLevelPreTokenizeWithOffsets splits text using the GPT-2 ByteLevel regex and encodes each
+// piece to GPT-2 byte-level unicode characters with per-byte offset tracking.
 func byteLevelPreTokenizeWithOffsets(text string, normOffsets []int) []wordWithOffset {
+	if len(text) == 0 {
+		return nil
+	}
 	var words []wordWithOffset
-	var current strings.Builder
-	var currentOffsets []int
-	flush := func() {
-		if current.Len() == 0 {
-			return
+	for pos := 0; pos < len(text); {
+		sub := byteLevelGPT2Re.FindStringSubmatchIndex(text[pos:])
+		if sub == nil {
+			words = append(words, encodeByteLevelSpan(text, normOffsets, pos, len(text)))
+			break
 		}
-		words = append(words, wordWithOffset{
-			text:    current.String(),
-			start:   currentOffsets[0],
-			end:     currentOffsets[len(currentOffsets)-1] + 1,
-			offsets: currentOffsets,
-		})
-		current.Reset()
-		currentOffsets = nil
-	}
-
-	for i := 0; i < len(text); {
-		r, runeLen := utf8.DecodeRuneInString(text[i:])
-		if r == ' ' {
-			flush()
+		mStart := pos + sub[0]
+		mEnd := pos + sub[1]
+		if mStart > pos {
+			words = append(words, encodeByteLevelSpan(text, normOffsets, pos, mStart))
 		}
-		appendByteLevelRune(&current, &currentOffsets, text, normOffsets, i, runeLen)
-		i += runeLen
+		if byteLevelGPT2WSGroupIdx > 0 && sub[byteLevelGPT2WSGroupIdx*2] >= 0 && mEnd < len(text) {
+			// Emulate \s+(?!\S): leave the final whitespace rune for the next match
+			// (e.g., "  a" -> " " + " a", "\r\nb" -> "\r" + "\n" + "b") when at least
+			// two whitespace runes matched before a non-whitespace rune.
+			_, lastSize := utf8.DecodeLastRuneInString(text[mStart:mEnd])
+			if mEnd-lastSize > mStart {
+				mEnd -= lastSize
+			}
+		}
+		if mEnd > mStart {
+			words = append(words, encodeByteLevelSpan(text, normOffsets, mStart, mEnd))
+		}
+		if mEnd == pos {
+			_, sz := utf8.DecodeRuneInString(text[pos:])
+			pos += max(sz, 1)
+		} else {
+			pos = mEnd
+		}
 	}
-	flush()
-
 	return words
 }
 
