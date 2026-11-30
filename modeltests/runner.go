@@ -159,11 +159,11 @@ type TopKLogit struct {
 
 // GenerateTolerances controls numerical thresholds for generative LLM checks.
 type GenerateTolerances struct {
-	LogitMaxAbsDiff      float64 `json:"logit_max_abs_diff,omitempty"`      // Default 0.5
+	LogitMaxAbsDiff      float64 `json:"logit_max_abs_diff,omitempty"`      // Default 0.5 (teacher_forced_generate allows logit gap <= 2*LogitMaxAbsDiff)
 	LogitMinCosineSim    float64 `json:"logit_min_cosine_sim,omitempty"`    // Default 0.995
 	Top1MarginTolerance  float64 `json:"top1_margin_tolerance,omitempty"`   // Allow top-1 flip if ref top1-top2 margin < this (default 0.25)
-	MinExactPrefixTokens int     `json:"min_exact_prefix_tokens,omitempty"` // Minimum matching greedy prefix tokens (default: all)
-	KVCacheParityTokens  int     `json:"kvcache_parity_tokens,omitempty"`   // Number of tokens for KV-cache vs naive check (default 8)
+	MinExactPrefixTokens int     `json:"min_exact_prefix_tokens,omitempty"` // Minimum exact top-1 matches in teacher_forced_generate (default: all)
+	KVCacheParityTokens  int     `json:"kvcache_parity_tokens,omitempty"`   // Number of teacher-forced steps for KV-cache vs naive logit parity (default 8)
 }
 
 // TimeSeriesSpec configures time-series model parity tests (e.g., Timestral).

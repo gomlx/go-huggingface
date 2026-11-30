@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
-	"github.com/gomlx/gomlx/ml/zoo/transformer/generate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -497,53 +495,43 @@ func runTransformerGenerateChecks(
 		assertNoUnloadedVariables(t, store, loadedPaths)
 	})
 
-	// Helper to configure stop tokens on a Generator.
-	configureStops := func(dec *generate.Generator) map[int]bool {
-		stops := make(map[int]bool)
-		if eosID, err := tok.SpecialTokenID(api.TokEndOfSentence); err == nil {
-			dec.WithEOS(eosID)
-			stops[eosID] = true
+	resolvePromptIDs := func(gc GenerateCase) []int {
+		if len(gc.PromptTokenIDs) > 0 {
+			return gc.PromptTokenIDs
 		}
-		if lookup, ok := tok.(interface{ TokenToID(string) (int, bool) }); ok {
-			for _, stopStr := range genSpec.StopTokens {
-				if id, found := lookup.TokenToID(stopStr); found {
-					dec.WithStopTokens(id)
-					stops[id] = true
-				}
+		text := gc.FormattedPrompt
+		if text == "" {
+			text = gc.Prompt
+		}
+		return tok.Encode(text)
+	}
+
+	// Build a shared teacher-forced KV-cache runner sized to fit the longest case so the
+	// single-token decode executor compiles once across kvcache_parity and all teacher_forced_generate cases.
+	var kvRunner *teacherForcedKVRunner
+	if !genSpec.UseNaiveOnly {
+		maxCacheLen := 0
+		for _, gc := range genSpec.Cases {
+			pLen := len(resolvePromptIDs(gc))
+			nToks := len(gc.GreedyTokenIDs)
+			if genSpec.MaxNewTokens > 0 && nToks > genSpec.MaxNewTokens {
+				nToks = genSpec.MaxNewTokens
+			}
+			if p := gc.Tolerances.KVCacheParityTokens; p > nToks {
+				nToks = p
+			}
+			if nToks == 0 {
+				nToks = 8
+			}
+			if pLen+nToks > maxCacheLen {
+				maxCacheLen = pLen + nToks
 			}
 		}
-		return stops
+		kvRunner = newTeacherForcedKVRunner(t, backend, store, hfModel, maxCacheLen)
+		defer kvRunner.Finalize()
 	}
 
-	buildKVCacheDecoder := func(maxLen int) (*generate.Generator, map[int]bool) {
-		tm := hfModel.CreateGoMLXModel(store.RootScope())
-		tm.PopulateKVCacheConfigs()
-		kvCfg := hfModel.KVCacheConfig()
-		var fn generate.KVCacheModelFn = func(scope *model.Scope, newTokens *graph.Node, position *graph.Node, cache kvcache.KVCacheNodes) (*graph.Node, kvcache.KVCacheNodes) {
-			return hfModel.Forward(scope, newTokens, position, nil, nil, cache)
-		}
-		dec := generate.New(fn).
-			WithKVCache(kvCfg, tm.NumKVHeads, tm.HeadDim, tm.DType).
-			WithMaxLength(maxLen)
-		dec.Temperature = 0
-		dec.TopK = 0
-		dec.TopP = 0
-		return dec, configureStops(dec)
-	}
-
-	buildNaiveDecoder := func(maxLen int) (*generate.Generator, map[int]bool) {
-		var fn generate.NaiveModelFn = func(scope *model.Scope, tokens *graph.Node, seqLen *graph.Node) *graph.Node {
-			logits, _ := hfModel.Forward(scope, tokens, nil, seqLen, nil, nil)
-			return logits
-		}
-		dec := generate.New(fn).WithMaxLength(maxLen)
-		dec.Temperature = 0
-		dec.TopK = 0
-		dec.TopP = 0
-		return dec, configureStops(dec)
-	}
-
-	// 2. Internal KV-cache vs Naive parity check on first case.
+	// 2. Internal Teacher-Forced KV-Cache vs Naive logit parity check on first case.
 	if !genSpec.SkipKVCacheParity && !genSpec.UseNaiveOnly && len(genSpec.Cases) > 0 {
 		t.Run("kvcache_parity", func(t *testing.T) {
 			gc := genSpec.Cases[0]
@@ -551,124 +539,377 @@ func runTransformerGenerateChecks(
 			if parityNewToks == 0 {
 				parityNewToks = 8
 			}
-			promptIDs := gc.PromptTokenIDs
-			if len(promptIDs) == 0 {
-				text := gc.FormattedPrompt
-				if text == "" {
-					text = gc.Prompt
-				}
-				promptIDs = tok.Encode(text)
+			promptIDs := resolvePromptIDs(gc)
+
+			var forcedTokens []int
+			if len(gc.GreedyTokenIDs) > 0 {
+				n := min(parityNewToks, len(gc.GreedyTokenIDs))
+				forcedTokens = gc.GreedyTokenIDs[:n]
 			}
-			maxLen := len(promptIDs) + parityNewToks
+			kvLogits, usedTokens, _ := kvRunner.Run(t, promptIDs, forcedTokens, parityNewToks)
+			naiveLogits := runTeacherForcedNaive(t, backend, store, hfModel, promptIDs, usedTokens)
+			require.Equal(t, len(naiveLogits), len(kvLogits))
 
-			naiveDec, _ := buildNaiveDecoder(maxLen)
-			kvDec, _ := buildKVCacheDecoder(maxLen)
+			maxAbsTol := gc.Tolerances.LogitMaxAbsDiff
+			if maxAbsTol == 0 {
+				maxAbsTol = 0.5
+			}
+			minCos := gc.Tolerances.LogitMinCosineSim
+			if minCos == 0 {
+				minCos = 0.995
+			}
+			marginTol := gc.Tolerances.Top1MarginTolerance
+			if marginTol == 0 {
+				marginTol = 0.25
+			}
 
-			naiveOut, err := naiveDec.Decode(backend, store.RootScope(), promptIDs)
-			require.NoError(t, err, "naive Decode")
-			naiveIDs := extractNewTokenIDs(naiveOut, len(promptIDs))
-			naiveOut.FinalizeAll()
+			// LogitMaxAbsDiff in spec.json is tuned for top-K prefill logits; over the full
+			// vocabulary (e.g. 262k entries in BFloat16) allow 2*maxAbsTol for tail outliers,
+			// paired with full-vocab cosine similarity and margin-guarded top-1 agreement.
+			fullVocabMaxAbsTol := 2.0 * maxAbsTol
 
-			kvOut, err := kvDec.Decode(backend, store.RootScope(), promptIDs)
-			require.NoError(t, err, "kvcache Decode")
-			kvIDs := extractNewTokenIDs(kvOut, len(promptIDs))
-			kvOut.FinalizeAll()
+			worstCos := 1.0
+			worstMaxAbs := 0.0
+			exactTop1 := 0
+			for step := range kvLogits {
+				m := computeEmbeddingMetrics(kvLogits[step], naiveLogits[step])
+				if m.CosineSim < worstCos {
+					worstCos = m.CosineSim
+				}
+				if m.MaxAbsDiff > worstMaxAbs {
+					worstMaxAbs = m.MaxAbsDiff
+				}
+				naiveTop1, naiveTop1Val, naiveTop2Val := top2Logits(naiveLogits[step])
+				kvTop1, kvTop1Val, _ := top2Logits(kvLogits[step])
+				margin := float64(naiveTop1Val - naiveTop2Val)
+				if kvTop1 == naiveTop1 {
+					exactTop1++
+				}
 
-			t.Logf("kvcache_parity (%s): naive=%v kv=%v", gc.Name, naiveIDs, kvIDs)
-			assert.Equal(t, naiveIDs, kvIDs, "KV-cache greedy rollout diverged from naive rollout")
+				assert.GreaterOrEqualf(t, m.CosineSim, minCos,
+					"step %d full-vocab cosine sim (naive vs kv)", step)
+				assert.LessOrEqualf(t, m.MaxAbsDiff, fullVocabMaxAbsTol,
+					"step %d full-vocab max abs diff (naive vs kv)", step)
+				if margin >= marginTol {
+					assert.Equalf(t, naiveTop1, kvTop1,
+						"step %d top-1 mismatch (naive=%d/%.3f vs kv=%d/%.3f, margin=%.3f >= %.3f)",
+						step, naiveTop1, naiveTop1Val, kvTop1, kvTop1Val, margin, marginTol)
+				}
+			}
+			t.Logf("kvcache_parity (%s, %d steps): exact_top1=%d/%d worst_cos=%.6f worst_max_abs=%.4f",
+				gc.Name, len(kvLogits), exactTop1, len(kvLogits), worstCos, worstMaxAbs)
 		})
 	}
 
-	// 3. Greedy generation (temperature = 0) against reference.
-	t.Run("greedy_generate", func(t *testing.T) {
+	// 3. Teacher-forced generation against reference greedy token IDs.
+	t.Run("teacher_forced_generate", func(t *testing.T) {
 		for _, gc := range genSpec.Cases {
 			if len(gc.GreedyTokenIDs) == 0 {
 				continue
 			}
 			t.Run(gc.Name, func(t *testing.T) {
-				promptIDs := gc.PromptTokenIDs
-				if len(promptIDs) == 0 {
-					text := gc.FormattedPrompt
-					if text == "" {
-						text = gc.Prompt
-					}
-					promptIDs = tok.Encode(text)
+				promptIDs := resolvePromptIDs(gc)
+				wantIDs := gc.GreedyTokenIDs
+				if genSpec.MaxNewTokens > 0 && len(wantIDs) > genSpec.MaxNewTokens {
+					wantIDs = wantIDs[:genSpec.MaxNewTokens]
 				}
-				maxNew := genSpec.MaxNewTokens
-				if maxNew == 0 {
-					maxNew = len(gc.GreedyTokenIDs)
-				}
-				maxLen := len(promptIDs) + maxNew
 
-				var dec *generate.Generator
-				var stops map[int]bool
+				var stepLogits [][]float32
+				var dt time.Duration
 				if genSpec.UseNaiveOnly {
-					dec, stops = buildNaiveDecoder(maxLen)
+					t0 := time.Now()
+					stepLogits = runTeacherForcedNaive(t, backend, store, hfModel, promptIDs, wantIDs)
+					dt = time.Since(t0)
 				} else {
-					dec, stops = buildKVCacheDecoder(maxLen)
+					stepLogits, _, dt = kvRunner.Run(t, promptIDs, wantIDs, len(wantIDs))
 				}
-
-				t0 := time.Now()
-				outTensor, err := dec.Decode(backend, store.RootScope(), promptIDs)
-				dt := time.Since(t0)
 				totalInfer += dt
-				require.NoError(t, err)
-				gotNew := extractNewTokenIDs(outTensor, len(promptIDs))
-				outTensor.FinalizeAll()
 
-				// Trim trailing stop token if reference also trimmed it.
-				if len(gotNew) > 0 && stops[gotNew[len(gotNew)-1]] &&
-					(len(gc.GreedyTokenIDs) == 0 || gc.GreedyTokenIDs[len(gc.GreedyTokenIDs)-1] != gotNew[len(gotNew)-1]) {
-					gotNew = gotNew[:len(gotNew)-1]
+				maxAbsTol := gc.Tolerances.LogitMaxAbsDiff
+				if maxAbsTol == 0 {
+					maxAbsTol = 0.5
+				}
+				// If GoMLX logits match the reference within eps = maxAbsTol, the reference greedy
+				// token can trail GoMLX's top-1 logit by at most 2*eps when both shift in opposite directions.
+				maxGapTol := 2.0 * maxAbsTol
+
+				gotTop1IDs := make([]int, len(wantIDs))
+				exactMatches := 0
+				worstGap := 0.0
+				var sumGap float64
+				for step, wantID := range wantIDs {
+					logits := stepLogits[step]
+					require.Less(t, wantID, len(logits))
+					gotTop1, gotMax, _ := top2Logits(logits)
+					gotTop1IDs[step] = gotTop1
+					wantVal := logits[wantID]
+					gap := float64(gotMax - wantVal)
+					sumGap += gap
+					if gap > worstGap {
+						worstGap = gap
+					}
+					if gotTop1 == wantID {
+						exactMatches++
+					}
+					assert.LessOrEqualf(t, gap, maxGapTol,
+						"step %d: expected token %d (%q, logit=%.3f) trailed top-1 %d (%q, logit=%.3f) by %.3f > %.3f",
+						step, wantID, tok.Decode([]int{wantID}), wantVal,
+						gotTop1, tok.Decode([]int{gotTop1}), gotMax, gap, maxGapTol)
 				}
 
-				gotText := tok.Decode(gotNew)
-				matched := commonPrefixLen(gotNew, gc.GreedyTokenIDs)
-				minPrefix := gc.Tolerances.MinExactPrefixTokens
-				if minPrefix == 0 {
-					minPrefix = len(gc.GreedyTokenIDs)
+				minExact := gc.Tolerances.MinExactPrefixTokens
+				if minExact == 0 {
+					minExact = len(wantIDs)
 				}
-				totalMatched += matched
-				totalExpected += len(gc.GreedyTokenIDs)
+				if minExact > len(wantIDs) {
+					minExact = len(wantIDs)
+				}
+				totalMatched += exactMatches
+				totalExpected += len(wantIDs)
 
-				tokSec := float64(len(gotNew)) / max(dt.Seconds(), 1e-9)
-				t.Logf("greedy %s: matched %d/%d tokens (%.1f tok/s)\n  got:  %q\n  want: %q",
-					gc.Name, matched, len(gc.GreedyTokenIDs), tokSec, gotText, gc.GreedyText)
+				gotText := tok.Decode(gotTop1IDs)
+				tokSec := float64(len(wantIDs)) / max(dt.Seconds(), 1e-9)
+				t.Logf("teacher_forced %s: exact_top1=%d/%d max_gap=%.4f mean_gap=%.4f (%.1f tok/s)\n  got:  %q\n  want: %q",
+					gc.Name, exactMatches, len(wantIDs), worstGap, sumGap/float64(len(wantIDs)), tokSec, gotText, gc.GreedyText)
 
-				assert.GreaterOrEqualf(t, matched, minPrefix,
-					"greedy prefix match %d < required %d\n  got IDs:  %v\n  want IDs: %v\n  got text:  %q\n  want text: %q",
-					matched, minPrefix, gotNew, gc.GreedyTokenIDs, gotText, gc.GreedyText)
+				assert.GreaterOrEqualf(t, exactMatches, minExact,
+					"teacher-forced exact top-1 matches %d < required %d\n  got IDs:  %v\n  want IDs: %v\n  got text:  %q\n  want text: %q",
+					exactMatches, minExact, gotTop1IDs, wantIDs, gotText, gc.GreedyText)
 			})
 		}
 	})
 
 	notes := ""
 	if totalExpected > 0 {
-		notes = fmt.Sprintf("greedy=%d/%d toks", totalMatched, totalExpected)
+		notes = fmt.Sprintf("tf=%d/%d toks", totalMatched, totalExpected)
 	}
 	return totalInfer, notes
 }
 
-func extractNewTokenIDs(outTensor *tensors.Tensor, promptLen int) []int {
-	vals := outTensor.Value().([][]int32)[0]
-	if promptLen >= len(vals) {
-		return nil
-	}
-	out := make([]int, len(vals)-promptLen)
-	for i, v := range vals[promptLen:] {
-		out[i] = int(v)
-	}
-	return out
+// teacherForcedKVRunner runs prefill + teacher-forced single-token KV-cache decode steps,
+// reusing compiled prefill and step executors across test cases.
+type teacherForcedKVRunner struct {
+	backend     compute.Backend
+	kvCfg       *kvcache.KVCache
+	numKVHeads  int
+	headDim     int
+	dtype       dtypes.DType
+	cacheSeqLen int
+	prefillExec *model.Exec
+	stepExec    *model.Exec
 }
 
-func commonPrefixLen(a, b []int) int {
-	n := min(len(a), len(b))
-	for i := range n {
-		if a[i] != b[i] {
-			return i
+func newTeacherForcedKVRunner(
+	t *testing.T,
+	backend compute.Backend,
+	store *model.Store,
+	hfModel *transformer.Model,
+	cacheSeqLen int,
+) *teacherForcedKVRunner {
+	t.Helper()
+	tm := hfModel.CreateGoMLXModel(store.RootScope())
+	tm.PopulateKVCacheConfigs()
+	kvCfg := hfModel.KVCacheConfig()
+
+	prefillExec, err := model.NewExec(backend, store, func(scope *model.Scope, inputs []*graph.Node) []*graph.Node {
+		tokens := inputs[0]
+		cache := kvCfg.DeserializeNodes(inputs[1:])
+		logits, updated := hfModel.Forward(scope, tokens, nil, nil, nil, cache)
+		seqLen := logits.Shape().Dimensions[1]
+		last := graph.Slice(logits, graph.AxisElem(0), graph.AxisElem(seqLen-1), graph.AxisRange())
+		lastF32 := graph.ConvertDType(graph.Squeeze(last), dtypes.Float32)
+		ser, err := kvCfg.SerializeNodes(updated)
+		if err != nil {
+			panic(err)
+		}
+		return append([]*graph.Node{lastF32}, ser...)
+	})
+	require.NoError(t, err, "creating teacher-forced KV prefill exec")
+
+	stepExec, err := model.NewExec(backend, store, func(scope *model.Scope, inputs []*graph.Node) []*graph.Node {
+		tokNode := graph.ExpandDims(inputs[0], -1) // [1] -> [1, 1]
+		posNode := inputs[1]
+		cache := kvCfg.DeserializeNodes(inputs[2:])
+		logits, updated := hfModel.Forward(scope, tokNode, posNode, nil, nil, cache)
+		lastF32 := graph.ConvertDType(graph.Squeeze(logits), dtypes.Float32)
+		ser, err := kvCfg.SerializeNodes(updated)
+		if err != nil {
+			panic(err)
+		}
+		return append([]*graph.Node{lastF32}, ser...)
+	})
+	require.NoError(t, err, "creating teacher-forced KV step exec")
+
+	return &teacherForcedKVRunner{
+		backend:     backend,
+		kvCfg:       kvCfg,
+		numKVHeads:  tm.NumKVHeads,
+		headDim:     tm.HeadDim,
+		dtype:       tm.DType,
+		cacheSeqLen: cacheSeqLen,
+		prefillExec: prefillExec,
+		stepExec:    stepExec,
+	}
+}
+
+func (r *teacherForcedKVRunner) Finalize() {
+	if r.prefillExec != nil {
+		r.prefillExec.Finalize()
+	}
+	if r.stepExec != nil {
+		r.stepExec.Finalize()
+	}
+}
+
+// Run executes prefill on promptIDs followed by numSteps-1 single-token decode steps.
+// When forcedTokens is non-empty, forcedTokens[k-1] is fed into step k (teacher forcing);
+// otherwise the model's own argmax from step k-1 is fed in.
+// Returns per-step float32 logits [numSteps][vocab], the token sequence used for steps 0..numSteps-1,
+// and total inference time.
+func (r *teacherForcedKVRunner) Run(t *testing.T, promptIDs []int, forcedTokens []int, numSteps int) ([][]float32, []int, time.Duration) {
+	t.Helper()
+	if len(forcedTokens) > 0 && len(forcedTokens) < numSteps {
+		numSteps = len(forcedTokens)
+	}
+	require.Greater(t, numSteps, 0)
+
+	cacheTensors := r.kvCfg.InitializeTensors(1, r.numKVHeads, r.headDim, r.dtype, r.cacheSeqLen)
+	defer func() {
+		for _, ct := range cacheTensors {
+			if ct != nil {
+				ct.FinalizeAll()
+			}
+		}
+	}()
+
+	serialized, err := r.kvCfg.SerializeTensors(cacheTensors)
+	require.NoError(t, err)
+	promptInt32 := xslices.Map(promptIDs, func(v int) int32 { return int32(v) })
+	promptTensor := tensors.FromValue([][]int32{promptInt32})
+	pIn := make([]any, 1+len(serialized))
+	pIn[0] = promptTensor
+	for i, ct := range serialized {
+		donated, err := graph.DonateTensorBuffer(ct, r.backend, 0)
+		require.NoError(t, err)
+		pIn[i+1] = donated
+	}
+	cacheTensors = nil // donated into prefillExec
+
+	t0 := time.Now()
+	pOut, err := r.prefillExec.Call(pIn...)
+	inferDur := time.Since(t0)
+	promptTensor.FinalizeAll()
+	require.NoError(t, err, "teacher-forced KV prefill")
+
+	stepLogits := make([][]float32, numSteps)
+	stepLogits[0] = tensors.MustCopyFlatData[float32](pOut[0])
+	pOut[0].FinalizeAll()
+	cacheTensors = r.kvCfg.DeserializeTensors(pOut[1:])
+
+	usedTokens := make([]int, numSteps)
+	if len(forcedTokens) > 0 {
+		copy(usedTokens, forcedTokens[:numSteps])
+	} else {
+		usedTokens[0], _, _ = top2Logits(stepLogits[0])
+	}
+
+	for step := 1; step < numSteps; step++ {
+		serialized, err = r.kvCfg.SerializeTensors(cacheTensors)
+		require.NoError(t, err)
+		tokTensor := tensors.FromValue([]int32{int32(usedTokens[step-1])})
+		posTensor := tensors.FromValue(int32(len(promptIDs) + step - 1))
+		sIn := make([]any, 2+len(serialized))
+		sIn[0] = tokTensor
+		sIn[1] = posTensor
+		for i, ct := range serialized {
+			donated, err := graph.DonateTensorBuffer(ct, r.backend, 0)
+			require.NoError(t, err)
+			sIn[i+2] = donated
+		}
+		cacheTensors = nil // donated into stepExec
+
+		tStep := time.Now()
+		sOut, err := r.stepExec.Call(sIn...)
+		inferDur += time.Since(tStep)
+		tokTensor.FinalizeAll()
+		posTensor.FinalizeAll()
+		require.NoError(t, err, "teacher-forced KV step %d", step)
+
+		stepLogits[step] = tensors.MustCopyFlatData[float32](sOut[0])
+		sOut[0].FinalizeAll()
+		cacheTensors = r.kvCfg.DeserializeTensors(sOut[1:])
+
+		if len(forcedTokens) == 0 {
+			usedTokens[step], _, _ = top2Logits(stepLogits[step])
 		}
 	}
-	return n
+
+	return stepLogits, usedTokens, inferDur
+}
+
+// runTeacherForcedNaive runs a single causal forward pass on [promptIDs, forcedTokens[:N-1]]
+// and returns the float32 next-token logits at positions P-1 .. P+N-2.
+func runTeacherForcedNaive(
+	t *testing.T,
+	backend compute.Backend,
+	store *model.Store,
+	hfModel *transformer.Model,
+	promptIDs []int,
+	forcedTokens []int,
+) [][]float32 {
+	t.Helper()
+	numSteps := len(forcedTokens)
+	require.Greater(t, numSteps, 0)
+	promptLen := len(promptIDs)
+
+	fullSeq := make([]int32, promptLen+numSteps-1)
+	for i, id := range promptIDs {
+		fullSeq[i] = int32(id)
+	}
+	for i := range numSteps - 1 {
+		fullSeq[promptLen+i] = int32(forcedTokens[i])
+	}
+
+	naiveExec, err := model.NewExec(backend, store, func(scope *model.Scope, tokens *graph.Node) *graph.Node {
+		logits, _ := hfModel.Forward(scope, tokens, nil, nil, nil, nil)
+		sliced := graph.Slice(logits, graph.AxisElem(0), graph.AxisRange(promptLen-1, promptLen+numSteps-1), graph.AxisRange())
+		return graph.ConvertDType(graph.Squeeze(sliced, 0), dtypes.Float32)
+	})
+	require.NoError(t, err, "creating teacher-forced naive exec")
+	defer naiveExec.Finalize()
+
+	inTensor := tensors.FromValue([][]int32{fullSeq})
+	res, err := naiveExec.Call(inTensor)
+	inTensor.FinalizeAll()
+	require.NoError(t, err, "running teacher-forced naive forward")
+
+	outTensor := res[0]
+	require.Equal(t, 2, outTensor.Rank())
+	require.Equal(t, numSteps, outTensor.Shape().Dimensions[0])
+	vocab := outTensor.Shape().Dimensions[1]
+	flat := tensors.MustCopyFlatData[float32](outTensor)
+	outTensor.FinalizeAll()
+
+	rows := make([][]float32, numSteps)
+	for i := range numSteps {
+		rows[i] = flat[i*vocab : (i+1)*vocab]
+	}
+	return rows
+}
+
+func top2Logits(logits []float32) (top1Idx int, top1Val, top2Val float32) {
+	top1Val = float32(math.Inf(-1))
+	top2Val = float32(math.Inf(-1))
+	for i, v := range logits {
+		if v > top1Val {
+			top2Val = top1Val
+			top1Val = v
+			top1Idx = i
+		} else if v > top2Val {
+			top2Val = v
+		}
+	}
+	return top1Idx, top1Val, top2Val
 }
 
 func cosineSim(a, b []float32) float64 {
@@ -684,5 +925,3 @@ func cosineSim(a, b []float32) float64 {
 	}
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
-
-var _ = slices.Equal[[]int]
