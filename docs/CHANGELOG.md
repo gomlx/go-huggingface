@@ -1,4 +1,11 @@
 - 2026/11/30:
+  - `modeltests`, `docs/ModelTests.md`:
+    - Switched `kvcache_parity` to teacher-forced multi-step logit parity (single-pass causal naive forward vs. KV-cache prefill + forced single-token decode steps), asserting full-vocabulary cosine similarity, max abs diff, and top-1 agreement whenever logit margin exceeds `top1_margin_tolerance`.
+    - Replaced free-running `greedy_generate` with `teacher_forced_generate`, feeding each golden `greedy_token_ids[k-1]` into step `k` and asserting both per-step logit gap (`max(logits) - logits[wantID] <= 2 * logit_max_abs_diff`) and minimum exact top-1 match count, preventing 1-ULP BFloat16 near-ties from cascading across subsequent tokens.
+    - Documented teacher-forced verification methodology in `docs/ModelTests.md`.
+  - `tokenizers/hftokenizer` (#91):
+    - Fixed `ByteLevel` pre-tokenizer offset tracking (`byteLevelPreTokenizeWithOffsets` and `byteLevelEncodeNoSplit`) so every UTF-8 byte of GPT-2 mapped characters (such as 2-byte `Ġ`, `Ċ`, and multi-byte UTF-8 characters) maps back to the original byte span instead of falling back to remapped byte lengths that shifted spans and exceeded input bounds. Also preserved the segment's starting offset when `add_prefix_space` prepends a space after an added token.
+    - Implemented `trim_offsets` and `add_prefix_space` support in `RobertaProcessing`, `ByteLevel`, and `Sequence` post-processors (matching HuggingFace `tokenizers`' `byte_level::process_offsets`), and applied post-processor offset trimming in `EncodeWithAnnotations` even when `AddSpecialTokens` is `false`.
   - `tokenizers/hftokenizer` (#90):
     - Fixed `BertNormalizer` `clean_text` character filtering to drop Unicode General Category Other (`Cc`, `Cf`, `Co`) except `\t`/`\n`/`\r` via `isUnicodeOther` / `isBertControl`, matching Hugging Face `tokenizers` (`unicode_categories::is_other`) so format characters such as soft hyphen (`U+00AD`), zero-width space (`U+200B`), and left-to-right mark (`U+200E`) are stripped instead of producing `[UNK]`.
     - Fixed `BertNormalizer` parity bugs: respected `n.CleanText` in `applyBertNormalizerWithOffsets`, removed unconditional/duplicate CJK space padding from `cleanText`, and expanded `isWhitespace` from `unicode.Zs` to `unicode.Z` so `U+2028` (`Zl`) and `U+2029` (`Zp`) normalize to `' '`.

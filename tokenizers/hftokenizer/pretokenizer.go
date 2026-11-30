@@ -55,10 +55,13 @@ func (t *Tokenizer) applyPreTokenizerWithOffsets(text string, normOffsets []int,
 		return fieldsWithOffsets(text, normOffsets)
 	case "ByteLevel":
 		if pt.AddPrefixSpace && len(text) > 0 && text[0] != ' ' {
-			// Prepend space - adjust offsets
+			// Prepend space - adjust offsets, keeping the segment's starting offset.
+			if len(normOffsets) == 0 {
+				normOffsets = identityOffsets(len(text))
+			}
 			text = " " + text
 			newOffsets := make([]int, len(normOffsets)+1)
-			newOffsets[0] = 0 // The added space maps to position 0
+			newOffsets[0] = normOffsets[0]
 			copy(newOffsets[1:], normOffsets)
 			normOffsets = newOffsets
 		}
@@ -76,10 +79,12 @@ func (t *Tokenizer) applyPreTokenizerWithOffsets(text string, normOffsets []int,
 	case "Split":
 		return splitPreTokenizeWithOffsets(text, normOffsets, pt)
 	case "Sequence":
-		result := []wordWithOffset{{text: text, start: 0, end: len(text), offsets: normOffsets}}
+		start, end := 0, len(text)
 		if len(normOffsets) > 0 {
-			result[0].end = normOffsets[len(normOffsets)-1] + 1
+			start = normOffsets[0]
+			end = normOffsets[len(normOffsets)-1] + 1
 		}
+		result := []wordWithOffset{{text: text, start: start, end: end, offsets: normOffsets}}
 		for _, child := range pt.PreTokenizers {
 			var newResult []wordWithOffset
 			childCopy := child
@@ -177,6 +182,38 @@ func punctuationPreTokenizeWithOffsets(text string, normOffsets []int) []wordWit
 	return words
 }
 
+// appendByteLevelRune encodes all UTF-8 bytes of the rune starting at text[i] (of length runeLen)
+// into dst using the GPT-2 byte-to-unicode table, and appends one original byte offset per
+// UTF-8 byte written to dst.
+//
+// For a multi-byte UTF-8 rune spanning original bytes [origStart, origLast], every constituent
+// byte is >= 0x80 and therefore maps via byteToUnicode to a 2-byte UTF-8 rune. Recording
+// [origStart, origLast] for each 2-byte mapped rune matches HuggingFace's ByteLevel pre-tokenizer:
+// any subword token aligned on rune boundaries of the encoded string maps back to the full
+// original UTF-8 character span [origStart, origLast+1), never slicing mid-rune.
+func appendByteLevelRune(dst *strings.Builder, offsets *[]int, text string, normOffsets []int, i, runeLen int) {
+	orig := func(idx int) int {
+		if idx < len(normOffsets) {
+			return normOffsets[idx]
+		}
+		return idx
+	}
+	origStart := orig(i)
+	origLast := orig(i + runeLen - 1)
+	for j := range runeLen {
+		mapped := byteToUnicode[text[i+j]]
+		dst.WriteRune(mapped)
+		mLen := utf8.RuneLen(mapped)
+		for k := range mLen {
+			if k == 0 {
+				*offsets = append(*offsets, origStart)
+			} else {
+				*offsets = append(*offsets, origLast)
+			}
+		}
+	}
+}
+
 // byteLevelEncodeNoSplit maps bytes to GPT-2 byte-level unicode characters without splitting on spaces.
 // Used when ByteLevel has use_regex: false (e.g., after a Split pre-tokenizer in Qwen/Llama-3/DeepSeek).
 func byteLevelEncodeNoSplit(text string, normOffsets []int) []wordWithOffset {
@@ -185,22 +222,15 @@ func byteLevelEncodeNoSplit(text string, normOffsets []int) []wordWithOffset {
 	}
 	var current strings.Builder
 	currentOffsets := make([]int, 0, len(text))
-	for i := 0; i < len(text); i++ {
-		current.WriteRune(byteToUnicode[text[i]])
-		if i < len(normOffsets) {
-			currentOffsets = append(currentOffsets, normOffsets[i])
-		}
-	}
-	origStart := 0
-	origEnd := len(text)
-	if len(currentOffsets) > 0 {
-		origStart = currentOffsets[0]
-		origEnd = currentOffsets[len(currentOffsets)-1] + 1
+	for i := 0; i < len(text); {
+		_, runeLen := utf8.DecodeRuneInString(text[i:])
+		appendByteLevelRune(&current, &currentOffsets, text, normOffsets, i, runeLen)
+		i += runeLen
 	}
 	return []wordWithOffset{{
 		text:    current.String(),
-		start:   origStart,
-		end:     origEnd,
+		start:   currentOffsets[0],
+		end:     currentOffsets[len(currentOffsets)-1] + 1,
 		offsets: currentOffsets,
 	}}
 }
@@ -210,54 +240,29 @@ func byteLevelPreTokenizeWithOffsets(text string, normOffsets []int) []wordWithO
 	var words []wordWithOffset
 	var current strings.Builder
 	var currentOffsets []int
-
-	for i, r := range text {
-		if r == ' ' {
-			if current.Len() > 0 {
-				origStart := 0
-				origEnd := i
-				if len(currentOffsets) > 0 {
-					origStart = currentOffsets[0]
-					origEnd = currentOffsets[len(currentOffsets)-1] + 1
-				}
-				words = append(words, wordWithOffset{
-					text:    current.String(),
-					start:   origStart,
-					end:     origEnd,
-					offsets: currentOffsets,
-				})
-				current.Reset()
-				currentOffsets = nil
-			}
-			// Start new token with space
-			current.WriteRune(byteToUnicode[' '])
-			if i < len(normOffsets) {
-				currentOffsets = append(currentOffsets, normOffsets[i])
-			}
-		} else {
-			for _, b := range []byte(string(r)) {
-				current.WriteRune(byteToUnicode[b])
-				if i < len(normOffsets) {
-					currentOffsets = append(currentOffsets, normOffsets[i])
-				}
-			}
-		}
-	}
-
-	if current.Len() > 0 {
-		origStart := 0
-		origEnd := len(text)
-		if len(currentOffsets) > 0 {
-			origStart = currentOffsets[0]
-			origEnd = currentOffsets[len(currentOffsets)-1] + 1
+	flush := func() {
+		if current.Len() == 0 {
+			return
 		}
 		words = append(words, wordWithOffset{
 			text:    current.String(),
-			start:   origStart,
-			end:     origEnd,
+			start:   currentOffsets[0],
+			end:     currentOffsets[len(currentOffsets)-1] + 1,
 			offsets: currentOffsets,
 		})
+		current.Reset()
+		currentOffsets = nil
 	}
+
+	for i := 0; i < len(text); {
+		r, runeLen := utf8.DecodeRuneInString(text[i:])
+		if r == ' ' {
+			flush()
+		}
+		appendByteLevelRune(&current, &currentOffsets, text, normOffsets, i, runeLen)
+		i += runeLen
+	}
+	flush()
 
 	return words
 }

@@ -130,7 +130,7 @@ Examples:
 - `TestModels/minilm-l6-v2-gguf/Q4_K_M/go:quant_cached/embed_single`
 - `TestModels/gemma4-e4b/default/xla:cuda/prefill_logits`
 - `TestModels/gemma4-e4b/default/xla:cuda/kvcache_parity`
-- `TestModels/gemma4-e4b/default/xla:cuda/greedy_generate`
+- `TestModels/gemma4-e4b/default/xla:cuda/teacher_forced_generate`
 
 ---
 
@@ -304,11 +304,18 @@ For **generative LLM** variants, each variant includes a `"generate"` section al
 2. **Batched padded execution**: Pads all sentences in a batch with `padID` + passes `seqLen` / attention mask, validating that every non-padded row still matches the reference vector within tolerance (catches masking/padding/RoPE bugs).
 3. **Metrics**: Reports and asserts cosine similarity, max absolute difference, mean absolute difference, and (when provided) pairwise cosine similarity matrix error.
 
-### 6.3 Generative LLMs (`prefill_logits`, `kvcache_parity`, `greedy_generate`)
-Greedy decoding (`temperature = 0`) can diverge across runtimes/dtypes if two candidate tokens are nearly tied. Therefore generative tests use a **two-tier verification**:
-1. **Prefill / Teacher-Forced Top-K Logits (`prefill_logits`)**: Runs a single forward pass on the prompt token IDs and checks the top-K (e.g. top-16) reference token logits (cosine similarity, max abs diff, and top-1 agreement when margin > tolerance). Fast, deterministic, and isolates math errors from decoding drift.
-2. **Internal KV-Cache Parity (`kvcache_parity`)**: Runs a short greedy rollout (e.g., 16 tokens) with both naive (no KV cache) and KV-cached generation inside GoMLX and asserts **exact token parity + tight logit agreement**. Directly catches KV-cache, sliding-window, RoPE offset, and Gated DeltaNet state bugs with zero cross-framework noise.
-3. **Greedy Generation (`greedy_generate`)**: Runs `temperature = 0` generation for `max_new_tokens` on low-entropy prompts and compares generated token IDs and decoded text against the reference (`min_exact_prefix_tokens` / exact match).
+### 6.3 Generative LLMs (`prefill_logits`, `kvcache_parity`, `teacher_forced_generate`)
+Free-running greedy decoding (`temperature = 0`) is inherently brittle across runtimes and low-precision dtypes (especially `BFloat16`, where 1 ULP at logit magnitude `~20` is `0.125`): if two candidate tokens are nearly tied and a 1-ULP rounding difference flips step `k`, feeding the flipped token back into step `k+1` causes all subsequent token distributions to diverge completely. To test autoregressive decoding deterministically and with tighter numerical coverage, generative checks use **teacher-forced multi-step verification**:
+
+1. **Prefill Top-K Logits (`prefill_logits`)**: Runs a single forward pass on `prompt_token_ids` and checks the top-K (e.g., top-16) reference token logits from PyTorch (`logit_min_cosine_sim`, `logit_max_abs_diff`, and exact top-1 agreement whenever `top1 - top2 >= top1_margin_tolerance`). Fast, deterministic, and isolates prefill math errors from decode state.
+2. **Teacher-Forced KV-Cache Parity (`kvcache_parity`)**: Verifies internal KV-cache / recurrent-state equivalence against a non-cached causal forward pass over `kvcache_parity_tokens` steps (default `8`) using the same forced token sequence $t_0, \dots, t_{N-2}$ (from `greedy_token_ids`, or from the KV path if absent):
+   - **Naive path (single causal forward pass)**: Runs one full-sequence forward pass on $[\text{prompt}, t_0, \dots, t_{N-2}]$ (length $P + N - 1$) and extracts the next-token logits at positions $P-1, \dots, P+N-2$.
+   - **KV-cache path (prefill + $N-1$ decode steps)**: Runs prefill on `prompt` (producing step 0 logits and initial cache), then feeds each forced token $t_{k-1}$ at position $P + k - 1$ for $k = 1 \dots N-1$ to obtain the cached decode logits.
+   - **Checks at every step $k$**: Asserts full-vocabulary cosine similarity (`>= logit_min_cosine_sim`), full-vocabulary max absolute difference (`<= 2 * logit_max_abs_diff`, accounting for extreme-value tail outliers across full 200k+ vocabularies), and exact top-1 argmax agreement whenever the naive logit margin (`top1 - top2`) is `>= top1_margin_tolerance`. Directly catches KV-cache, sliding-window, RoPE offset, and Gated DeltaNet state bugs with zero cross-framework noise and no cascading tie-break drift.
+3. **Teacher-Forced Generation (`teacher_forced_generate`)**: Tests multi-step KV-cached decoding (or single-pass naive forward when `use_naive_only: true`) against the reference `greedy_token_ids` ($t_0, \dots, t_{M-1}$) across all prompts:
+   - Runs prefill on `prompt_token_ids` to predict $t_0$, then at each step $k = 1 \dots M-1$ forces the reference token $t_{k-1}$ into the next decode step so a 1-ULP tie at step $k$ never corrupts steps $k+1 \dots M-1$.
+   - **Per-step logit gap check**: At every step $k$, computes $\Delta_k = \max_v \text{logits}[k][v] - \text{logits}[k][t_k]$ (which is `0` on an exact top-1 match). If GoMLX logits agree with the reference within $\epsilon = \text{logit\_max\_abs\_diff}$, the reference greedy token can trail GoMLX's top-1 logit by at most $2\epsilon$; every step must satisfy $\Delta_k \le 2 \cdot \text{logit\_max\_abs\_diff}$.
+   - **Exact top-1 floor**: Also asserts that the total number of exact top-1 matches across all $M$ steps is `>= min_exact_prefix_tokens` (from `spec.json`, defaulting to $M$).
 
 ### 6.4 Time-Series Models (`timeseries_test.go`)
 - Loads binary `.f32` context and expected forecast tensors (e.g., Timestral 28M & 123M), validates `max_abs_diff < 1e-4` across backends, and supports `-force_f32` / backend capability handling automatically.
@@ -409,7 +416,7 @@ Fix issues from the bottom up:
 2. **`variables` fails**: Fix weight name mapping / config parsing in `models/transformer` (`config.go`, `model.go`, `gguf.go`).
 3. **`embed_*` or `prefill_logits` fails**: Re-run with `-debug_layers` to identify the exact first layer where activations diverge.
 4. **`kvcache_parity` fails**: Inspect KV-cache, sliding-window, RoPE position offset, or linear-attention recurrent state updates.
-5. **`greedy_generate` fails**: Check chat templates, BOS/EOS stop tokens, logit soft-capping, or tied/untied `lm_head` weights.
+5. **`teacher_forced_generate` fails**: Check chat templates, logit soft-capping, RoPE/KV-cache decode positions, or tied/untied `lm_head` weights.
 
 ### Step 4: Test Across Backends
 ```bash

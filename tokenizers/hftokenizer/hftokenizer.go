@@ -315,7 +315,7 @@ func (t *Tokenizer) With(options api.EncodeOptions) error {
 func (t *Tokenizer) Encode(text string) []int {
 	result := t.encodeCore(text)
 	if t.options.AddSpecialTokens {
-		result.IDs, result.Spans, _ = t.applyPostProcessor(result.IDs, result.Spans)
+		result.IDs, result.Spans, _ = t.applyPostProcessor(result.IDs, result.Spans, true)
 	}
 	return result.IDs
 }
@@ -324,9 +324,7 @@ func (t *Tokenizer) Encode(text string) []int {
 func (t *Tokenizer) EncodeWithAnnotations(text string) api.AnnotatedEncoding {
 	result := t.encodeCore(text)
 	var specialTokensMask []int
-	if t.options.AddSpecialTokens {
-		result.IDs, result.Spans, specialTokensMask = t.applyPostProcessor(result.IDs, result.Spans)
-	}
+	result.IDs, result.Spans, specialTokensMask = t.applyPostProcessor(result.IDs, result.Spans, t.options.AddSpecialTokens)
 	if !t.options.IncludeSpans {
 		result.Spans = nil
 	}

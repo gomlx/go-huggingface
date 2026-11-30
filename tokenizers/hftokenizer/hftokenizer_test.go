@@ -1430,6 +1430,13 @@ func TestSplitPreTokenizer_WhitespaceLookaheadAndByteLevelNoRegex(t *testing.T) 
 			got := make([]string, len(words))
 			for i, w := range words {
 				got[i] = w.text
+				if len(w.offsets) != len(w.text) {
+					t.Errorf("word %d (%q): len(offsets)=%d != len(text)=%d", i, w.text, len(w.offsets), len(w.text))
+				}
+				span := w.spanForSubword(0, len(w.text))
+				if span.Start < 0 || span.End < span.Start || span.End > len(tc.input) {
+					t.Errorf("word %d (%q): span %v out of bounds for input len %d", i, w.text, span, len(tc.input))
+				}
 			}
 			if !stringSliceEqual(got, tc.wantWords) {
 				t.Errorf("preTokenizeWithOffsets(%q)\n  got:  %q\n  want: %q", tc.input, got, tc.wantWords)
