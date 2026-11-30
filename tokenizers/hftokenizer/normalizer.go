@@ -226,13 +226,13 @@ func applyBertNormalizer(text string, n *Normalizer) string {
 }
 
 func applyBertNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
-	// Clean text and optionally lowercase
+	// Clean text, handle Chinese chars, and optionally strip accents / lowercase.
 	var result strings.Builder
 	var offsets []int
 	origPos := 0
 	for _, r := range text {
 		runeLen := len(string(r))
-		if r == 0 || r == 0xFFFD || isControl(r) {
+		if n.CleanText && (r == 0 || r == 0xFFFD || isBertControl(r)) {
 			// Skip this character
 			origPos += runeLen
 			continue
@@ -252,7 +252,7 @@ func applyBertNormalizerWithOffsets(text string, n *Normalizer) (string, []int) 
 			}
 			result.WriteRune(' ')
 			offsets = append(offsets, origPos)
-		} else if isWhitespace(r) {
+		} else if n.CleanText && isWhitespace(r) {
 			result.WriteRune(' ')
 			offsets = append(offsets, origPos)
 		} else {
@@ -549,14 +549,10 @@ func tokenizeChineseChars(text string) string {
 func cleanText(text string) string {
 	var result strings.Builder
 	for _, r := range text {
-		if r == 0 || r == 0xFFFD || isControl(r) {
+		if r == 0 || r == 0xFFFD || isBertControl(r) {
 			continue
 		}
-		if isChineseChar(r) {
-			result.WriteRune(' ')
-			result.WriteRune(r)
-			result.WriteRune(' ')
-		} else if isWhitespace(r) {
+		if isWhitespace(r) {
 			result.WriteRune(' ')
 		} else {
 			result.WriteRune(r)
@@ -569,14 +565,23 @@ func isWhitespace(r rune) bool {
 	if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
 		return true
 	}
-	return unicode.Is(unicode.Zs, r)
+	return unicode.Is(unicode.Z, r)
 }
 
-func isControl(r rune) bool {
+// isUnicodeOther reports whether r is in Unicode General Category Other
+// (Cc, Cf, or Co), matching Rust's unicode_categories::is_other used by
+// Hugging Face's BertNormalizer.
+func isUnicodeOther(r rune) bool {
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co)
+}
+
+// isBertControl reports whether BERT's clean_text drops r.
+// Tabs and newlines are technically Cc (control) but treated as whitespace by BERT.
+func isBertControl(r rune) bool {
 	if r == '\t' || r == '\n' || r == '\r' {
 		return false
 	}
-	return unicode.IsControl(r)
+	return isUnicodeOther(r)
 }
 
 func removeAccents(text string) string {

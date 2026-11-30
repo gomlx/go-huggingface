@@ -1,8 +1,9 @@
+- 2026/11/30:
+  - `tokenizers/hftokenizer` (#90):
+    - Fixed `BertNormalizer` `clean_text` character filtering to drop Unicode General Category Other (`Cc`, `Cf`, `Co`) except `\t`/`\n`/`\r` via `isUnicodeOther` / `isBertControl`, matching Hugging Face `tokenizers` (`unicode_categories::is_other`) so format characters such as soft hyphen (`U+00AD`), zero-width space (`U+200B`), and left-to-right mark (`U+200E`) are stripped instead of producing `[UNK]`.
+    - Fixed `BertNormalizer` parity bugs: respected `n.CleanText` in `applyBertNormalizerWithOffsets`, removed unconditional/duplicate CJK space padding from `cleanText`, and expanded `isWhitespace` from `unicode.Zs` to `unicode.Z` so `U+2028` (`Zl`) and `U+2029` (`Zp`) normalize to `' '`.
+
 ## v0.4.42 - 2026-11-29
-
-# `go-huggingface` Changelog
-
-## Unreleased
 
 - 2026/11/28:
   - `models/gguf` (GHSA-v8r9-hqm6-68cf):
