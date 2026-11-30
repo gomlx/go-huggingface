@@ -1,3 +1,5 @@
+## v0.4.43 - 2026-11-30
+
 - 2026/11/30:
   - `tokenizers/hftokenizer` (#94):
     - Updated `ByteLevel` pre-tokenization with `use_regex: true` (`byteLevelPreTokenizeWithOffsets`) to split input using HuggingFace's GPT-2 regex (`'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`, with Unicode `White_Space` and `\s+(?!\S)` lookahead emulation) before byte remapping, preventing BPE merges across letter/number/punctuation/contraction boundaries while preserving no-split behavior when `use_regex: false`.
