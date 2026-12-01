@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,9 +43,38 @@ var (
 		"Run layer-by-layer activation checks if debug_layers/ files exist under the model's testdata directory.")
 	flagSettings = flag.String("set", "",
 		`Semicolon-separated GoMLX store hyperparameter overrides (e.g. "quantized_matmul=false").`)
-	flagWarmup = flag.Bool("warmup", false,
-		"Run an untimed warmup execution pass before each timed execution so compiled graphs and caches are warm.")
+	flagWarmup warmupCountFlag
 )
+
+// warmupCountFlag accepts either a boolean form (-warmup, -warmup=true, -warmup=false)
+// or a non-negative integer count (-warmup=2, -warmup=3).
+type warmupCountFlag int
+
+func (f *warmupCountFlag) String() string { return strconv.Itoa(int(*f)) }
+
+func (f *warmupCountFlag) IsBoolFlag() bool { return true }
+
+func (f *warmupCountFlag) Set(s string) error {
+	if s == "" || s == "true" {
+		*f = 1
+		return nil
+	}
+	if s == "false" {
+		*f = 0
+		return nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return fmt.Errorf("invalid -warmup value %q: want bool or non-negative integer", s)
+	}
+	*f = warmupCountFlag(n)
+	return nil
+}
+
+func init() {
+	flag.Var(&flagWarmup, "warmup",
+		"Number of untimed warmup execution passes before each timed execution (-warmup defaults to 1; -warmup=N runs N passes).")
+}
 
 const skipModelTestsMsg = "Set -modeltests to enable testing model tests, which are slow, and may require downloading of large models to run."
 

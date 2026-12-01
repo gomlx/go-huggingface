@@ -299,7 +299,7 @@ func runTransformerEmbeddingChecks(
 				tokens[j] = int32(id)
 			}
 			inTensor := tensors.FromValue([][]int32{tokens})
-			if *flagWarmup {
+			for range int(flagWarmup) {
 				tw := time.Now()
 				wRes, wErr := singleExec.Exec(inTensor)
 				totalWarmup += time.Since(tw)
@@ -384,7 +384,7 @@ func runTransformerEmbeddingChecks(
 				copy(batchFlat[i*paddedLen:i*paddedLen+len(row)], row)
 			}
 			batchTensor := tensors.FromFlatDataAndDimensions(batchFlat, len(sentences), paddedLen)
-			if *flagWarmup {
+			for range int(flagWarmup) {
 				tw := time.Now()
 				wRes, wErr := batchExec.Exec(batchTensor)
 				totalWarmup += time.Since(tw)
@@ -464,7 +464,7 @@ func runTransformerGenerateChecks(
 				}
 				tokens := xslices.Map(promptIDs, func(v int) int32 { return int32(v) })
 				inTensor := tensors.FromValue([][]int32{tokens})
-				if *flagWarmup {
+				for range int(flagWarmup) {
 					tw := time.Now()
 					wRes, wErr := prefillExec.Exec(inTensor)
 					totalWarmup += time.Since(tw)
@@ -656,7 +656,7 @@ func runTransformerGenerateChecks(
 				var stepLogits [][]float32
 				var dt time.Duration
 				if genSpec.UseNaiveOnly {
-					if *flagWarmup {
+					for range int(flagWarmup) {
 						tw := time.Now()
 						_ = runTeacherForcedNaive(t, backend, store, hfModel, promptIDs, wantIDs)
 						totalWarmup += time.Since(tw)
@@ -665,7 +665,7 @@ func runTransformerGenerateChecks(
 					stepLogits = runTeacherForcedNaive(t, backend, store, hfModel, promptIDs, wantIDs)
 					dt = time.Since(t0)
 				} else {
-					if *flagWarmup {
+					for range int(flagWarmup) {
 						// Warm up both prefillExec (for len(promptIDs)) and stepExec (1 decode step).
 						_, _, wdt := kvRunner.Run(t, promptIDs, wantIDs, min(2, len(wantIDs)))
 						totalWarmup += wdt

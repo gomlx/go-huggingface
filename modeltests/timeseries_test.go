@@ -150,10 +150,10 @@ func runTimeSeriesModel(t *testing.T, loaded loadedSpec, backendConfigs []string
 					defer exec.Finalize()
 
 					x := tensors.FromFlatDataAndDimensions(input, batch, ts.ContextSteps)
-					if *flagWarmup {
+					for range int(flagWarmup) {
 						tw := time.Now()
 						yWarm, wErr := exec.Call1(x)
-						warmupTime = time.Since(tw)
+						warmupTime += time.Since(tw)
 						require.NoError(t, wErr)
 						yWarm.FinalizeAll()
 					}

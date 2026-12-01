@@ -377,7 +377,7 @@ func printSummaryTable(rows []runReportRow) {
 	if len(rows) == 0 {
 		return
 	}
-	showWarmup := *flagWarmup
+	showWarmup := flagWarmup > 0
 	for _, r := range rows {
 		if r.WarmupTime > 0 {
 			showWarmup = true
