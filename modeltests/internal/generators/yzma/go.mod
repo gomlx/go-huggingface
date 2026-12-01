@@ -3,7 +3,7 @@ module github.com/gomlx/go-huggingface/modeltests/internal/generators/yzma
 go 1.27
 
 require (
-	github.com/gomlx/go-huggingface v0.4.43
+	github.com/gomlx/go-huggingface v0.4.44-0.20261201192510-b3d4c2b44ece
 	github.com/hybridgroup/yzma v1.32.0
 	k8s.io/klog/v2 v2.140.0
 )
@@ -42,7 +42,7 @@ require (
 	github.com/bgentry/go-netrc v0.0.0-20140422174119-9fd32a8b3d3d // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20251210132809-ee656c7534f5 // indirect
-	github.com/ebitengine/purego v0.10.0 // indirect
+	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/edsrzf/mmap-go v1.2.0 // indirect
 	github.com/eliben/go-sentencepiece v0.7.0 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.36.0 // indirect
@@ -52,8 +52,8 @@ require (
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/gofrs/flock v0.13.0 // indirect
-	github.com/gomlx/compute v0.1.36 // indirect
-	github.com/gomlx/gomlx v0.28.42 // indirect
+	github.com/gomlx/compute v0.1.37-0.20261201154411-8c568cc12380 // indirect
+	github.com/gomlx/gomlx v0.28.43-0.20261201192453-d9f675b7cd5f // indirect
 	github.com/google/s2a-go v0.1.9 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.14 // indirect
