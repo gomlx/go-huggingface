@@ -54,6 +54,8 @@ github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 h1:DACJavvAHhabrF0
 github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0/go.mod h1:E/TSTwGwJL78qG/PmXZO1EjYhfJinVAhrmmHX6Z8B9k=
 github.com/gomlx/compute v0.1.36 h1:aLCcvJkZ91p0mPTfmvd0AtQge03roDvjVAP0OHUNPrY=
 github.com/gomlx/compute v0.1.36/go.mod h1:fzjvKz/KXBeY6mrgnDovo5wNKG/hs77A32MGLXyMp08=
+github.com/gomlx/compute v0.1.37-0.20261201093642-4b42de5397c1 h1:s9t3X3EQJaiagJ7qSz4C+Qg4cTY4z+QFafJZWUkvNoI=
+github.com/gomlx/compute v0.1.37-0.20261201093642-4b42de5397c1/go.mod h1:fzjvKz/KXBeY6mrgnDovo5wNKG/hs77A32MGLXyMp08=
 github.com/gomlx/compute-onnx v0.1.37 h1:kx5WRAEvAV8LYxJNUyyY5hsMt3CXLnHw/AcoJNP67Zk=
 github.com/gomlx/compute-onnx v0.1.37/go.mod h1:MVTYy6O3oYHnQ9kpORDjP4MNDSwePQj/cunEyiogfUw=
 github.com/gomlx/go-darwinml v0.1.14 h1:po/TCO/kYU1RMK5sGAq+ngphX/t5pgglIjQniM2coQo=
