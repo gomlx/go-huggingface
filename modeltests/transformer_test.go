@@ -113,6 +113,7 @@ func runTransformerModel(
 					}
 
 					store := createStoreWithSettings(t, opts)
+					var totalWarmupTime time.Duration
 					var totalInferTime time.Duration
 					var notes string
 
@@ -122,13 +123,20 @@ func runTransformerModel(
 						mem := memTracker.Stop()
 						cleanupMemory()
 						row.Mem = mem
+						row.WarmupTime = totalWarmupTime
 						row.InferTime = totalInferTime
 						row.Notes = notes
 						row.Status = testStatus(t)
 						recordReport(row)
-						t.Logf("[%s/%s/%s] load=%s infer=%s %s",
-							spec.Name, variant.Name, resolvedLabel,
-							humanize.Duration(row.LoadTime), humanize.Duration(totalInferTime), mem)
+						if totalWarmupTime > 0 {
+							t.Logf("[%s/%s/%s] load=%s warmup=%s infer=%s %s",
+								spec.Name, variant.Name, resolvedLabel,
+								humanize.Duration(row.LoadTime), humanize.Duration(totalWarmupTime), humanize.Duration(totalInferTime), mem)
+						} else {
+							t.Logf("[%s/%s/%s] load=%s infer=%s %s",
+								spec.Name, variant.Name, resolvedLabel,
+								humanize.Duration(row.LoadTime), humanize.Duration(totalInferTime), mem)
+						}
 					}()
 
 					tLoad := time.Now()
@@ -141,16 +149,18 @@ func runTransformerModel(
 					loadedPaths := snapshotVariablePaths(store)
 
 					if variant.Embedding != nil {
-						inferDur, embNotes := runTransformerEmbeddingChecks(
+						inferDur, warmupDur, embNotes := runTransformerEmbeddingChecks(
 							t, backend, store, hfModel, tokenizer, loaded.Dir, variant.Embedding, sharedSentences, loadedPaths)
 						totalInferTime += inferDur
+						totalWarmupTime += warmupDur
 						notes = embNotes
 					}
 
 					if variant.Generate != nil {
-						inferDur, genNotes := runTransformerGenerateChecks(
+						inferDur, warmupDur, genNotes := runTransformerGenerateChecks(
 							t, backend, store, hfModel, tokenizer, variant.Generate, sharedPrompts, loadedPaths)
 						totalInferTime += inferDur
+						totalWarmupTime += warmupDur
 						if notes != "" && genNotes != "" {
 							notes += "; " + genNotes
 						} else if genNotes != "" {
@@ -233,7 +243,7 @@ func runTransformerEmbeddingChecks(
 	embSpec *EmbeddingSpec,
 	sharedSentences *SharedSentences,
 	loadedPaths map[string]bool,
-) (time.Duration, string) {
+) (time.Duration, time.Duration, string) {
 	sentences := resolveSentences(embSpec, sharedSentences)
 	require.NotEmpty(t, sentences, "embedding spec resolved to zero sentences")
 
@@ -267,6 +277,7 @@ func runTransformerEmbeddingChecks(
 		padID = int32(id)
 	}
 
+	var totalWarmup time.Duration
 	var totalInfer time.Duration
 	worstCos := 1.0
 	worstMaxAbs := 0.0
@@ -288,6 +299,15 @@ func runTransformerEmbeddingChecks(
 				tokens[j] = int32(id)
 			}
 			inTensor := tensors.FromValue([][]int32{tokens})
+			if *flagWarmup {
+				tw := time.Now()
+				wRes, wErr := singleExec.Exec(inTensor)
+				totalWarmup += time.Since(tw)
+				require.NoError(t, wErr, "warmup singleExec.Exec sentence %d", i)
+				for _, wt := range wRes {
+					wt.FinalizeAll()
+				}
+			}
 			t0 := time.Now()
 			results, err := singleExec.Exec(inTensor)
 			totalInfer += time.Since(t0)
@@ -364,6 +384,15 @@ func runTransformerEmbeddingChecks(
 				copy(batchFlat[i*paddedLen:i*paddedLen+len(row)], row)
 			}
 			batchTensor := tensors.FromFlatDataAndDimensions(batchFlat, len(sentences), paddedLen)
+			if *flagWarmup {
+				tw := time.Now()
+				wRes, wErr := batchExec.Exec(batchTensor)
+				totalWarmup += time.Since(tw)
+				require.NoError(t, wErr, "warmup batchExec.Exec")
+				for _, wt := range wRes {
+					wt.FinalizeAll()
+				}
+			}
 			t0 := time.Now()
 			results, err := batchExec.Exec(batchTensor)
 			totalInfer += time.Since(t0)
@@ -388,7 +417,7 @@ func runTransformerEmbeddingChecks(
 		})
 	}
 
-	return totalInfer, fmt.Sprintf("min_cos=%.5f max_diff=%.2e", worstCos, worstMaxAbs)
+	return totalInfer, totalWarmup, fmt.Sprintf("min_cos=%.5f max_diff=%.2e", worstCos, worstMaxAbs)
 }
 
 func runTransformerGenerateChecks(
@@ -400,9 +429,10 @@ func runTransformerGenerateChecks(
 	genSpec *GenerateSpec,
 	_ *SharedPrompts,
 	loadedPaths map[string]bool,
-) (time.Duration, string) {
+) (time.Duration, time.Duration, string) {
 	require.NotEmpty(t, genSpec.Cases, "generate spec has no test cases")
 
+	var totalWarmup time.Duration
 	var totalInfer time.Duration
 	totalMatched := 0
 	totalExpected := 0
@@ -434,6 +464,15 @@ func runTransformerGenerateChecks(
 				}
 				tokens := xslices.Map(promptIDs, func(v int) int32 { return int32(v) })
 				inTensor := tensors.FromValue([][]int32{tokens})
+				if *flagWarmup {
+					tw := time.Now()
+					wRes, wErr := prefillExec.Exec(inTensor)
+					totalWarmup += time.Since(tw)
+					require.NoError(t, wErr, "warmup prefillExec.Exec %s", gc.Name)
+					for _, wt := range wRes {
+						wt.FinalizeAll()
+					}
+				}
 				t0 := time.Now()
 				results, err := prefillExec.Exec(inTensor)
 				totalInfer += time.Since(t0)
@@ -617,10 +656,20 @@ func runTransformerGenerateChecks(
 				var stepLogits [][]float32
 				var dt time.Duration
 				if genSpec.UseNaiveOnly {
+					if *flagWarmup {
+						tw := time.Now()
+						_ = runTeacherForcedNaive(t, backend, store, hfModel, promptIDs, wantIDs)
+						totalWarmup += time.Since(tw)
+					}
 					t0 := time.Now()
 					stepLogits = runTeacherForcedNaive(t, backend, store, hfModel, promptIDs, wantIDs)
 					dt = time.Since(t0)
 				} else {
+					if *flagWarmup {
+						// Warm up both prefillExec (for len(promptIDs)) and stepExec (1 decode step).
+						_, _, wdt := kvRunner.Run(t, promptIDs, wantIDs, min(2, len(wantIDs)))
+						totalWarmup += wdt
+					}
 					stepLogits, _, dt = kvRunner.Run(t, promptIDs, wantIDs, len(wantIDs))
 				}
 				totalInfer += dt
@@ -683,7 +732,7 @@ func runTransformerGenerateChecks(
 	if totalExpected > 0 {
 		notes = fmt.Sprintf("tf=%d/%d toks", totalMatched, totalExpected)
 	}
-	return totalInfer, notes
+	return totalInfer, totalWarmup, notes
 }
 
 // teacherForcedKVRunner runs prefill + teacher-forced single-token KV-cache decode steps,

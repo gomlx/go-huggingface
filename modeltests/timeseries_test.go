@@ -110,6 +110,7 @@ func runTimeSeriesModel(t *testing.T, loaded loadedSpec, backendConfigs []string
 					}
 
 					store := mlmodel.NewStore().WithVariableAsConst(true)
+					var warmupTime time.Duration
 					var inferTime time.Duration
 					var notes string
 
@@ -119,13 +120,20 @@ func runTimeSeriesModel(t *testing.T, loaded loadedSpec, backendConfigs []string
 						mem := memTracker.Stop()
 						cleanupMemory()
 						row.Mem = mem
+						row.WarmupTime = warmupTime
 						row.InferTime = inferTime
 						row.Notes = notes
 						row.Status = testStatus(t)
 						recordReport(row)
-						t.Logf("[%s/%s/%s] load=%s infer=%s %s",
-							spec.Name, variant.Name, resolvedLabel,
-							humanize.Duration(row.LoadTime), humanize.Duration(inferTime), mem)
+						if warmupTime > 0 {
+							t.Logf("[%s/%s/%s] load=%s warmup=%s infer=%s %s",
+								spec.Name, variant.Name, resolvedLabel,
+								humanize.Duration(row.LoadTime), humanize.Duration(warmupTime), humanize.Duration(inferTime), mem)
+						} else {
+							t.Logf("[%s/%s/%s] load=%s infer=%s %s",
+								spec.Name, variant.Name, resolvedLabel,
+								humanize.Duration(row.LoadTime), humanize.Duration(inferTime), mem)
+						}
 					}()
 
 					tLoad := time.Now()
@@ -142,6 +150,13 @@ func runTimeSeriesModel(t *testing.T, loaded loadedSpec, backendConfigs []string
 					defer exec.Finalize()
 
 					x := tensors.FromFlatDataAndDimensions(input, batch, ts.ContextSteps)
+					if *flagWarmup {
+						tw := time.Now()
+						yWarm, wErr := exec.Call1(x)
+						warmupTime = time.Since(tw)
+						require.NoError(t, wErr)
+						yWarm.FinalizeAll()
+					}
 					t0 := time.Now()
 					y, err := exec.Call1(x)
 					inferTime = time.Since(t0)

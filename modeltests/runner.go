@@ -362,31 +362,48 @@ func mergeModelOptions(base ModelOptions, override *ModelOptions) ModelOptions {
 
 // runReportRow records timing and peak memory for one (model, variant, backend) execution.
 type runReportRow struct {
-	Model     string
-	Variant   string
-	Backend   string
-	Status    string
-	LoadTime  time.Duration
-	InferTime time.Duration
-	Mem       MemoryStats
-	Notes     string
+	Model      string
+	Variant    string
+	Backend    string
+	Status     string
+	LoadTime   time.Duration
+	WarmupTime time.Duration
+	InferTime  time.Duration
+	Mem        MemoryStats
+	Notes      string
 }
 
 func printSummaryTable(rows []runReportRow) {
 	if len(rows) == 0 {
 		return
 	}
+	showWarmup := *flagWarmup
+	for _, r := range rows {
+		if r.WarmupTime > 0 {
+			showWarmup = true
+			break
+		}
+	}
 	baseStyle := lipgloss.NewStyle().Padding(0, 1)
+	headers := []string{"Model", "Variant", "Backend", "Status", "Load"}
+	if showWarmup {
+		headers = append(headers, "Warmup")
+	}
+	headers = append(headers, "Infer", "Peak RSS", "Delta RSS", "Peak Heap", "Notes")
+	rightAlignEnd := 8
+	if showWarmup {
+		rightAlignEnd = 9
+	}
 	tbl := table.New().
 		Border(lipgloss.NormalBorder()).
 		BorderStyle(lipgloss.NewStyle().Foreground(lipgloss.Color("238"))).
-		Headers("Model", "Variant", "Backend", "Status", "Load", "Infer", "Peak RSS", "Delta RSS", "Peak Heap", "Notes").
+		Headers(headers...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			st := baseStyle
 			if row == table.HeaderRow {
 				return st.Foreground(lipgloss.Color("252")).Bold(true)
 			}
-			if col >= 4 && col <= 8 {
+			if col >= 4 && col <= rightAlignEnd {
 				st = st.Align(lipgloss.Right)
 			}
 			return st
@@ -395,6 +412,10 @@ func printSummaryTable(rows []runReportRow) {
 		loadStr := "-"
 		if r.LoadTime > 0 {
 			loadStr = humanize.Duration(r.LoadTime)
+		}
+		warmupStr := "-"
+		if r.WarmupTime > 0 {
+			warmupStr = humanize.Duration(r.WarmupTime)
 		}
 		inferStr := "-"
 		if r.InferTime > 0 {
@@ -412,7 +433,11 @@ func printSummaryTable(rows []runReportRow) {
 		if r.Mem.PeakHeapAllocBytes > 0 {
 			peakHeap = humanize.Bytes(r.Mem.PeakHeapAllocBytes)
 		}
-		tbl.Row(r.Model, r.Variant, r.Backend, r.Status, loadStr, inferStr, peakRSS, deltaRSS, peakHeap, r.Notes)
+		if showWarmup {
+			tbl.Row(r.Model, r.Variant, r.Backend, r.Status, loadStr, warmupStr, inferStr, peakRSS, deltaRSS, peakHeap, r.Notes)
+		} else {
+			tbl.Row(r.Model, r.Variant, r.Backend, r.Status, loadStr, inferStr, peakRSS, deltaRSS, peakHeap, r.Notes)
+		}
 	}
 	fmt.Printf("\n=== Model Tests Summary ===\n%s\n", tbl)
 }
