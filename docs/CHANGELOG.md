@@ -1,6 +1,8 @@
 ## Unreleased
 
 - 2026/12/01:
+  - `modeltests`, `docs/ModelTests.md`:
+    - Added optional `-warmup` flag to run an untimed warmup pass before each timed inference execution (embeddings, prefill logits, teacher-forced KV generation, and time-series) and display a `Warmup` column alongside warmed-up `Infer` timings in the summary table for fair cross-backend comparisons (e.g., `xla:cuda` vs. `cuda`).
   - `examples/dolly/browse`:
     - Added `-quiet` flag to suppress per-example output and print only the final summary averages.
 

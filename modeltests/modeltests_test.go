@@ -42,6 +42,8 @@ var (
 		"Run layer-by-layer activation checks if debug_layers/ files exist under the model's testdata directory.")
 	flagSettings = flag.String("set", "",
 		`Semicolon-separated GoMLX store hyperparameter overrides (e.g. "quantized_matmul=false").`)
+	flagWarmup = flag.Bool("warmup", false,
+		"Run an untimed warmup execution pass before each timed execution so compiled graphs and caches are warm.")
 )
 
 const skipModelTestsMsg = "Set -modeltests to enable testing model tests, which are slow, and may require downloading of large models to run."

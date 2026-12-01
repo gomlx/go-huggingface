@@ -95,6 +95,7 @@ Set -modeltests to enable testing model tests, which are slow, and may require d
 | `-strict` | `false` | Fail instead of skipping when a gated model lacks `HF_TOKEN` or a download fails (useful for nightly CI). |
 | `-debug_layers` | `false` | If local layer-dump files exist in `testdata/<model>/debug_layers/`, run layer-by-layer activation checks. |
 | `-set` | `""` | GoMLX store hyperparameter overrides (via `commandline.CreateSettingsFlag`, e.g., `-set="quantized_matmul=false"`). |
+| `-warmup` | `false` | Run an untimed warmup execution pass before each timed execution (and show a `Warmup` column in the summary table) so compiled graphs and caches are warm when comparing steady-state timings across backends (e.g., `xla:cuda` vs. `cuda`). |
 
 ### 3.3 Common Invocation Examples
 
