@@ -40,6 +40,7 @@ var (
 	flagMMap         = flag.Bool("mmap", false, "Use memory-mapped file I/O (mmap) when loading safetensors weights. Disabling mmap avoids counting the file size toward MaxRSS.")
 	flagForceF32     = flag.Bool("force_f32", false, "Force Float32 weights and computation instead of native Float16/BFloat16.")
 	flagCPUProf      = flag.String("cpuprof", "", "If set, writes a CPU profile of the generation loop to this file.")
+	flagQuiet        = flag.Bool("quiet", false, "Only print the final summary averages, suppressing item-by-item output.")
 )
 
 type chatTemplate struct {
@@ -420,12 +421,14 @@ func main() {
 			break
 		}
 		count++
-		fmt.Printf("=== Example #%d [%s] ===\n", recordIdx, record.Category)
-		fmt.Printf("Instruction:\n%s\n", strings.TrimSpace(record.Instruction))
-		if ctx := strings.TrimSpace(record.Context); ctx != "" {
-			fmt.Printf("\nContext:\n%s\n", ctx)
+		if !*flagQuiet {
+			fmt.Printf("=== Example #%d [%s] ===\n", recordIdx, record.Category)
+			fmt.Printf("Instruction:\n%s\n", strings.TrimSpace(record.Instruction))
+			if ctx := strings.TrimSpace(record.Context); ctx != "" {
+				fmt.Printf("\nContext:\n%s\n", ctx)
+			}
+			fmt.Printf("\nReference Response:\n%s\n", strings.TrimSpace(record.Response))
 		}
-		fmt.Printf("\nReference Response:\n%s\n", strings.TrimSpace(record.Response))
 
 		var gomlxText string
 		if runner != nil {
@@ -453,30 +456,32 @@ func main() {
 				warmTime += res.totalTime
 			}
 
-			var prefillTPS, decodeTPS, cpuCores float64
-			var cpuPerTok time.Duration
-			if res.ttft.Seconds() > 0 {
-				prefillTPS = float64(res.promptTokens) / res.ttft.Seconds()
-			}
-			if decodeToks > 0 {
-				if res.decodeTime.Seconds() > 0 {
-					decodeTPS = float64(decodeToks) / res.decodeTime.Seconds()
-					cpuCores = res.decodeCPUTime.Seconds() / res.decodeTime.Seconds()
+			if !*flagQuiet {
+				var prefillTPS, decodeTPS, cpuCores float64
+				var cpuPerTok time.Duration
+				if res.ttft.Seconds() > 0 {
+					prefillTPS = float64(res.promptTokens) / res.ttft.Seconds()
 				}
-				cpuPerTok = res.decodeCPUTime / time.Duration(decodeToks)
+				if decodeToks > 0 {
+					if res.decodeTime.Seconds() > 0 {
+						decodeTPS = float64(decodeToks) / res.decodeTime.Seconds()
+						cpuCores = res.decodeCPUTime.Seconds() / res.decodeTime.Seconds()
+					}
+					cpuPerTok = res.decodeCPUTime / time.Duration(decodeToks)
+				}
+				header := "Generated Response"
+				if ollama != nil {
+					header = "Generated Response (GoMLX)"
+				}
+				fmt.Printf("\n%s:\n%s\n", header, res.text)
+				fmt.Printf("\n[GoMLX Stats: prompt=%d tok, gen=%d tok, TTFT=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), total=%s, MaxRSS=%s]\n",
+					res.promptTokens, res.genTokens,
+					humanize.Duration(res.ttft), prefillTPS,
+					humanize.Duration(res.decodeTime), decodeTPS,
+					humanize.Duration(cpuPerTok), cpuCores,
+					humanize.Duration(res.totalTime),
+					humanize.Bytes(support.MaxRSS()))
 			}
-			header := "Generated Response"
-			if ollama != nil {
-				header = "Generated Response (GoMLX)"
-			}
-			fmt.Printf("\n%s:\n%s\n", header, res.text)
-			fmt.Printf("\n[GoMLX Stats: prompt=%d tok, gen=%d tok, TTFT=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), total=%s, MaxRSS=%s]\n",
-				res.promptTokens, res.genTokens,
-				humanize.Duration(res.ttft), prefillTPS,
-				humanize.Duration(res.decodeTime), decodeTPS,
-				humanize.Duration(cpuPerTok), cpuCores,
-				humanize.Duration(res.totalTime),
-				humanize.Bytes(support.MaxRSS()))
 		}
 
 		var ollamaText string
@@ -500,29 +505,35 @@ func main() {
 				warmOllamaWallTime += ores.WallDuration
 			}
 
-			header := "Generated Response"
-			if runner != nil {
-				header = "Generated Response (Ollama)"
+			if !*flagQuiet {
+				header := "Generated Response"
+				if runner != nil {
+					header = "Generated Response (Ollama)"
+				}
+				fmt.Printf("\n%s:\n%s\n", header, ollamaText)
+				fmt.Printf("\n[Ollama Stats: prompt=%d tok, gen=%d tok, prefill=%s (%.2f tok/s), decode=%s (%.2f tok/s), wall=%s]\n",
+					ores.PromptEvalCount, ores.EvalCount,
+					humanize.Duration(ores.PromptEvalDuration), ores.PrefillTokensPerSec(),
+					humanize.Duration(ores.EvalDuration), ores.DecodeTokensPerSec(),
+					humanize.Duration(ores.WallDuration))
 			}
-			fmt.Printf("\n%s:\n%s\n", header, ollamaText)
-			fmt.Printf("\n[Ollama Stats: prompt=%d tok, gen=%d tok, prefill=%s (%.2f tok/s), decode=%s (%.2f tok/s), wall=%s]\n",
-				ores.PromptEvalCount, ores.EvalCount,
-				humanize.Duration(ores.PromptEvalDuration), ores.PrefillTokensPerSec(),
-				humanize.Duration(ores.EvalDuration), ores.DecodeTokensPerSec(),
-				humanize.Duration(ores.WallDuration))
 		}
 
 		if runner != nil && ollama != nil {
 			if gomlxText == ollamaText {
 				exactMatches++
-				fmt.Printf("\n[Comparison: EXACT MATCH]\n")
-			} else {
+				if !*flagQuiet {
+					fmt.Printf("\n[Comparison: EXACT MATCH]\n")
+				}
+			} else if !*flagQuiet {
 				diffIdx := firstDiffByte(gomlxText, ollamaText)
 				fmt.Printf("\n[Comparison: DIFFERS at byte %d (GoMLX len=%d, Ollama len=%d)]\n",
 					diffIdx, len(gomlxText), len(ollamaText))
 			}
 		}
-		fmt.Println()
+		if !*flagQuiet {
+			fmt.Println()
+		}
 	}
 
 	if runner != nil || ollama != nil {
@@ -540,11 +551,11 @@ func main() {
 
 		if count > 1 {
 			fmt.Printf("=== Summary (%d warm examples, skipping #1) ===\n", count-1)
-		} else if runner != nil && ollama != nil {
+		} else if count == 1 && (*flagQuiet || (runner != nil && ollama != nil)) {
 			fmt.Printf("=== Summary (1 example) ===\n")
 		}
 		if runner != nil {
-			if count > 1 || ollama != nil {
+			if count > 1 || (count == 1 && (ollama != nil || *flagQuiet)) {
 				var avgPrefillTPS, avgDecodeTPS, avgCPUCores float64
 				var avgCPUPerTok time.Duration
 				if sumTTFT.Seconds() > 0 {
@@ -566,7 +577,7 @@ func main() {
 			}
 			fmt.Printf("GoMLX  - MaxRSS: %s\n", humanize.Bytes(support.MaxRSS()))
 		}
-		if ollama != nil && (count > 1 || runner != nil) {
+		if ollama != nil && (count > 1 || (count == 1 && (runner != nil || *flagQuiet))) {
 			var avgPrefillTPS, avgDecodeTPS float64
 			if sumOllamaPrefillTime.Seconds() > 0 {
 				avgPrefillTPS = float64(sumOllamaPromptTokens) / sumOllamaPrefillTime.Seconds()

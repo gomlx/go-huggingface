@@ -1,3 +1,9 @@
+## Unreleased
+
+- 2026/12/01:
+  - `examples/dolly/browse`:
+    - Added `-quiet` flag to suppress per-example output and print only the final summary averages.
+
 ## v0.4.43 - 2026-11-30
 
 - 2026/11/30:
