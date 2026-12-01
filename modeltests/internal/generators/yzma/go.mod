@@ -3,7 +3,7 @@ module github.com/gomlx/go-huggingface/modeltests/internal/generators/yzma
 go 1.27
 
 require (
-	github.com/gomlx/go-huggingface v0.4.44-0.20261201192510-b3d4c2b44ece
+	github.com/gomlx/go-huggingface v0.4.44-0.20261201192806-1a453c7b7df1
 	github.com/hybridgroup/yzma v1.32.0
 	k8s.io/klog/v2 v2.140.0
 )
@@ -53,7 +53,7 @@ require (
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/gofrs/flock v0.13.0 // indirect
 	github.com/gomlx/compute v0.1.37-0.20261201154411-8c568cc12380 // indirect
-	github.com/gomlx/gomlx v0.28.43-0.20261201192453-d9f675b7cd5f // indirect
+	github.com/gomlx/gomlx v0.28.43-0.20261201192748-305023e7e1dc // indirect
 	github.com/google/s2a-go v0.1.9 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.14 // indirect
