@@ -7,8 +7,8 @@ require (
 	github.com/edsrzf/mmap-go v1.2.0
 	github.com/eliben/go-sentencepiece v0.7.0
 	github.com/gofrs/flock v0.13.0
-	github.com/gomlx/compute v0.1.37
-	github.com/gomlx/gomlx v0.28.43
+	github.com/gomlx/compute v0.1.38-0.20261202155112-2c688e48cac5
+	github.com/gomlx/gomlx v0.28.44-0.20261202155456-9fe78eaa42cb
 	github.com/google/uuid v1.6.0
 	github.com/parquet-go/parquet-go v0.29.0
 	github.com/pkg/errors v0.9.1
