@@ -14,6 +14,7 @@ import (
 	"github.com/gomlx/go-huggingface/models/safetensors"
 	"github.com/gomlx/go-huggingface/tokenizers"
 	"github.com/gomlx/gomlx/core/tensors"
+	"github.com/gomlx/gomlx/ml/layers/attention"
 	"github.com/gomlx/gomlx/ml/model"
 	mltransformer "github.com/gomlx/gomlx/ml/zoo/transformer"
 	"github.com/pkg/errors"
@@ -108,13 +109,19 @@ func (m *Model) UseMMap() bool {
 	return safetensors.DefaultUseMMap()
 }
 
+func defaultKVCache() *mltransformer.KVCache {
+	return mltransformer.NewKVCache().
+		WithLayout(attention.LayoutBSHD).
+		WithSinkPositions(0)
+}
+
 // LoadModel loads the configurations into the Model struct.
 // It loads config.json as mandatory, and gracefully handles the optional presence
 // of sentence_transformer and pooling configurations.
 func LoadModel(repo *hub.Repo) (*Model, error) {
 	m := &Model{
 		Repo:       repo,
-		KVCache:    mltransformer.NewKVCache(),
+		KVCache:    defaultKVCache(),
 		useMMapSet: true,
 		useMMap:    safetensors.DefaultUseMMap(),
 	}
@@ -765,9 +772,14 @@ func (m *Model) GetTaskPrompt(taskCode string) string {
 
 // KVCacheConfig returns the KVCache configuration struct for the model.
 // The user can modify this configuration as needed.
+//
+// Standard HuggingFace causal/sliding-window transformers do not use StreamingLLM
+// attention sinks (SinkPositions=0) and project keys/values in BSHD layout, so this
+// configures LayoutBSHD (eliminating full-cache transposes on GQA models) and
+// SinkPositions=0 (enabling zero-copy WithSeqLens decode attention).
 func (m *Model) KVCacheConfig() *mltransformer.KVCache {
 	if m.KVCache == nil {
-		m.KVCache = mltransformer.NewKVCache()
+		m.KVCache = defaultKVCache()
 	}
 	return m.KVCache
 }
