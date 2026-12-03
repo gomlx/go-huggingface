@@ -8,7 +8,7 @@ require (
 	github.com/eliben/go-sentencepiece v0.7.0
 	github.com/gofrs/flock v0.13.0
 	github.com/gomlx/compute v0.1.38-0.20261202204132-eb46844b497a
-	github.com/gomlx/gomlx v0.28.44-0.20261202204331-3522d3b261fa
+	github.com/gomlx/gomlx v0.28.44-0.20261203095218-4453a348e89e
 	github.com/google/uuid v1.6.0
 	github.com/parquet-go/parquet-go v0.29.0
 	github.com/pkg/errors v0.9.1
