@@ -3,6 +3,8 @@
 ## Unreleased
 
 - 2026/12/03:
+  - `examples/msmarco/benchmark_embed`:
+    - Disabled printing the metrics table for the warmup run (printing only duration and unique shape count instead), since warmup skips duplicate shapes and its counts/speeds are not comparable to the benchmark run.
   - `models/transformer`, `tokenizers/hftokenizer`:
     - Added full Qwen3.5 (`general.architecture = "qwen35"`) GGUF model support in `models/transformer`:
       - Extracted `attention.key_length` (`HeadDim`), `rope.dimension_count` (partial RoPE `PartialRotaryFactor`), `full_attention_interval`, and `ssm.*` (`conv_kernel`, `state_size`, `group_count`, `time_step_rank`, `inner_size`) metadata in `applyGGUFMetadata`, and recognized `"qwen35"` in `CreateGoMLXModel` and `detectCausalMask`.

@@ -302,8 +302,6 @@ type SpeedStats struct {
 	Elapsed                  time.Duration
 	CPUElapsed               time.Duration
 	MaxRSSBytes              int64
-	IsWarmup                 bool
-	UniqueShapes             int
 }
 
 // DiffStats holds accumulators for comparing embeddings between two backends.
@@ -508,7 +506,6 @@ func runBenchmark(backend compute.Backend, embedExec *model.Exec, testBackend co
 	// Process batches and observe performance.
 	startTime, startCPUTime := time.Now(), cpuTime()
 	var speedStats SpeedStats
-	speedStats.IsWarmup = isWarmup
 	var diffStats DiffStats
 
 	expectedNumQueries := limit
@@ -677,7 +674,8 @@ func runBenchmark(backend compute.Backend, embedExec *model.Exec, testBackend co
 	speedStats.CPUElapsed = cpuTime() - startCPUTime
 	speedStats.MaxRSSBytes = maxRSSBytes()
 	if isWarmup {
-		speedStats.UniqueShapes = mapLen(&seenShapes)
+		fmt.Printf("Total duration: %v (%d unique shapes)\n", humanize.Duration(speedStats.Elapsed), mapLen(&seenShapes))
+		return
 	}
 	fmt.Printf("Total duration: %v\n", humanize.Duration(speedStats.Elapsed))
 
@@ -710,11 +708,6 @@ func ReportSpeed(s *SpeedStats) {
 		cpuTimePerPassage,
 		"N/A",
 		"N/A",
-	}
-	if s.IsWarmup {
-		names = append(names, "Unique Shapes")
-		totals = append(totals, humanize.Count(s.UniqueShapes))
-		speeds = append(speeds, "N/A")
 	}
 	baseStyle := lipgloss.NewStyle().Padding(0, 1)
 	t := table.New().
