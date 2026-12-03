@@ -20,6 +20,7 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/layers"
 	"github.com/gomlx/gomlx/ml/model"
+	mltransformer "github.com/gomlx/gomlx/ml/zoo/transformer"
 	"github.com/gomlx/gomlx/support/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -561,4 +562,347 @@ func TestGGUFHalfPrecisionEndToEnd(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestGGUFTransformerRepoVariant(t *testing.T) {
+	repoDir := t.TempDir()
+	q4kmPath := filepath.Join(repoDir, "tiny-bert-Q4_K_M.gguf")
+	f16Path := filepath.Join(repoDir, "tiny-bert-f16.gguf")
+	writeSyntheticBertGGUF(t, q4kmPath)
+	writeSyntheticBertGGUF(t, f16Path)
+
+	// Selecting via hub.Repo.WithVariant picks the matching GGUF file instead of Q4_K_M default.
+	repo := hub.NewLocal(repoDir).WithVariant("f16")
+	hfModel, err := transformer.LoadModel(repo)
+	require.NoError(t, err)
+	assert.True(t, hfModel.IsGGUF())
+	assert.Equal(t, "tiny-bert-f16.gguf", hfModel.GGUFFile())
+
+	// Unknown variant fails with a helpful error listing available files.
+	badRepo := hub.NewLocal(repoDir).WithVariant("Q8_0")
+	_, err = transformer.LoadModel(badRepo)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tiny-bert-Q4_K_M.gguf")
+	assert.Contains(t, err.Error(), "tiny-bert-f16.gguf")
+}
+
+// writeSyntheticQwen35GGUF writes a minimal 2-layer Qwen3.5 GGUF (layer 0 = Gated DeltaNet
+// linear attention, layer 1 = full gated GQA attention with partial RoPE) using llama.cpp's
+// conventions: baked +1.0 RMSNorm weights, ssm_a = -exp(A_log), 2D ssm_conv1d [K, convDim],
+// and tiled V-head order [repeat, numKHeads].
+func writeSyntheticQwen35GGUF(t *testing.T, filePath string) {
+	t.Helper()
+	const (
+		hidden       = 32
+		intermediate = 64
+		numHeads     = 2
+		numKVHeads   = 1
+		headDim      = 16
+		ropeDims     = 4 // partial_rotary_factor = 0.25
+		linNumKHeads = 2
+		linNumVHeads = 4
+		linKHeadDim  = 8
+		linVHeadDim  = 8
+		linConvK     = 4
+		keyDim       = linNumKHeads * linKHeadDim // 16
+		valueDim     = linNumVHeads * linVHeadDim // 32
+		convDim      = 2*keyDim + valueDim        // 64
+		vocabSize    = 8
+		maxPos       = 32
+	)
+
+	makeF32Ramp := func(n int, scale, offset float32) []byte {
+		out := make([]byte, n*4)
+		for i := range n {
+			v := offset + scale*float32(((i*7+3)%17)-8)/8.0
+			binary.LittleEndian.PutUint32(out[i*4:(i+1)*4], math.Float32bits(v))
+		}
+		return out
+	}
+	makeNegExpALog := func(n int) []byte {
+		out := make([]byte, n*4)
+		for i := range n {
+			aLog := -1.5 - 0.3*float32(i)
+			ssmA := -float32(math.Exp(float64(aLog)))
+			binary.LittleEndian.PutUint32(out[i*4:(i+1)*4], math.Float32bits(ssmA))
+		}
+		return out
+	}
+
+	scaleHalf := float16.FromFloat32(0.05).Bits()
+	specs := []syntheticTensorSpec{
+		{name: "token_embd.weight", shape: []uint64{hidden, vocabSize}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(vocabSize*(hidden/32), scaleHalf)},
+		{name: "output_norm.weight", shape: []uint64{hidden}, ttype: gguf.TensorTypeF32, data: makeF32Vec(hidden, 1.1)},
+
+		// Layer 0: Gated DeltaNet linear attention (note attn_qkv.weight has 64 rows, NOT divisible by 3!).
+		{name: "blk.0.attn_norm.weight", shape: []uint64{hidden}, ttype: gguf.TensorTypeF32, data: makeF32Vec(hidden, 1.05)},
+		{name: "blk.0.post_attention_norm.weight", shape: []uint64{hidden}, ttype: gguf.TensorTypeF32, data: makeF32Vec(hidden, 0.95)},
+		{name: "blk.0.attn_qkv.weight", shape: []uint64{hidden, convDim}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(convDim*(hidden/32), scaleHalf)},
+		{name: "blk.0.attn_gate.weight", shape: []uint64{hidden, valueDim}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(valueDim*(hidden/32), scaleHalf)},
+		{name: "blk.0.ssm_alpha.weight", shape: []uint64{hidden, linNumVHeads}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(linNumVHeads*(hidden/32), scaleHalf)},
+		{name: "blk.0.ssm_beta.weight", shape: []uint64{hidden, linNumVHeads}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(linNumVHeads*(hidden/32), scaleHalf)},
+		{name: "blk.0.ssm_out.weight", shape: []uint64{valueDim, hidden}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(hidden*(valueDim/32), scaleHalf)},
+		{name: "blk.0.ssm_conv1d.weight", shape: []uint64{linConvK, convDim}, ttype: gguf.TensorTypeF32, data: makeF32Ramp(linConvK*convDim, 0.1, 0.0)},
+		{name: "blk.0.ssm_a", shape: []uint64{linNumVHeads}, ttype: gguf.TensorTypeF32, data: makeNegExpALog(linNumVHeads)},
+		{name: "blk.0.ssm_dt.bias", shape: []uint64{linNumVHeads}, ttype: gguf.TensorTypeF32, data: makeF32Ramp(linNumVHeads, 0.5, 0.2)},
+		{name: "blk.0.ssm_norm.weight", shape: []uint64{linVHeadDim}, ttype: gguf.TensorTypeF32, data: makeF32Vec(linVHeadDim, 0.9)},
+		{name: "blk.0.ffn_gate.weight", shape: []uint64{hidden, intermediate}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(intermediate*(hidden/32), scaleHalf)},
+		{name: "blk.0.ffn_up.weight", shape: []uint64{hidden, intermediate}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(intermediate*(hidden/32), scaleHalf)},
+		{name: "blk.0.ffn_down.weight", shape: []uint64{intermediate, hidden}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(hidden*(intermediate/32), scaleHalf)},
+
+		// Layer 1: Full gated GQA attention with QK-RMSNorm and partial RoPE.
+		{name: "blk.1.attn_norm.weight", shape: []uint64{hidden}, ttype: gguf.TensorTypeF32, data: makeF32Vec(hidden, 1.05)},
+		{name: "blk.1.post_attention_norm.weight", shape: []uint64{hidden}, ttype: gguf.TensorTypeF32, data: makeF32Vec(hidden, 0.95)},
+		{name: "blk.1.attn_q.weight", shape: []uint64{hidden, numHeads * headDim * 2}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(numHeads*headDim*2*(hidden/32), scaleHalf)},
+		{name: "blk.1.attn_k.weight", shape: []uint64{hidden, numKVHeads * headDim}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(numKVHeads*headDim*(hidden/32), scaleHalf)},
+		{name: "blk.1.attn_v.weight", shape: []uint64{hidden, numKVHeads * headDim}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(numKVHeads*headDim*(hidden/32), scaleHalf)},
+		{name: "blk.1.attn_output.weight", shape: []uint64{numHeads * headDim, hidden}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(hidden*(numHeads*headDim/32), scaleHalf)},
+		{name: "blk.1.attn_q_norm.weight", shape: []uint64{headDim}, ttype: gguf.TensorTypeF32, data: makeF32Vec(headDim, 1.2)},
+		{name: "blk.1.attn_k_norm.weight", shape: []uint64{headDim}, ttype: gguf.TensorTypeF32, data: makeF32Vec(headDim, 1.15)},
+		{name: "blk.1.ffn_gate.weight", shape: []uint64{hidden, intermediate}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(intermediate*(hidden/32), scaleHalf)},
+		{name: "blk.1.ffn_up.weight", shape: []uint64{hidden, intermediate}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(intermediate*(hidden/32), scaleHalf)},
+		{name: "blk.1.ffn_down.weight", shape: []uint64{intermediate, hidden}, ttype: gguf.TensorTypeQ4_0, data: makeQ4_0Blocks(hidden*(intermediate/32), scaleHalf)},
+	}
+
+	w := &syntheticGGUFWriter{}
+	w.buf = append(w.buf, "GGUF"...)
+	w.u32(3)
+	w.u64(uint64(len(specs)))
+	w.u64(21)
+
+	w.kvStr("general.architecture", "qwen35")
+	w.kvU32("qwen35.context_length", maxPos)
+	w.kvU32("qwen35.embedding_length", hidden)
+	w.kvU32("qwen35.block_count", 2)
+	w.kvU32("qwen35.feed_forward_length", intermediate)
+	w.kvU32("qwen35.attention.head_count", numHeads)
+	w.kvU32("qwen35.attention.head_count_kv", numKVHeads)
+	w.kvU32("qwen35.attention.key_length", headDim)
+	w.kvF32("qwen35.attention.layer_norm_rms_epsilon", 1e-6)
+	w.kvF32("qwen35.rope.freq_base", 10000000.0)
+	w.kvU32("qwen35.rope.dimension_count", ropeDims)
+	w.kvU32("qwen35.full_attention_interval", 2)
+	w.kvU32("qwen35.ssm.conv_kernel", linConvK)
+	w.kvU32("qwen35.ssm.state_size", linKHeadDim)
+	w.kvU32("qwen35.ssm.group_count", linNumKHeads)
+	w.kvU32("qwen35.ssm.time_step_rank", linNumVHeads)
+	w.kvU32("qwen35.ssm.inner_size", valueDim)
+
+	w.kvStr("tokenizer.ggml.model", "gpt2")
+	w.kvStr("tokenizer.ggml.pre", "qwen35")
+	w.kvStrArr("tokenizer.ggml.tokens", []string{"a", "b", "c", "1", "2", "Ġ", "<|im_start|>", "<|im_end|>"})
+	w.kvU32("tokenizer.ggml.eos_token_id", 7)
+
+	var dataBlob []byte
+	for _, s := range specs {
+		for len(dataBlob)%32 != 0 {
+			dataBlob = append(dataBlob, 0)
+		}
+		offset := uint64(len(dataBlob))
+		dataBlob = append(dataBlob, s.data...)
+
+		w.str(s.name)
+		w.u32(uint32(len(s.shape)))
+		for _, d := range s.shape {
+			w.u64(d)
+		}
+		w.u32(uint32(s.ttype))
+		w.u64(offset)
+	}
+	for len(w.buf)%32 != 0 {
+		w.buf = append(w.buf, 0)
+	}
+	w.buf = append(w.buf, dataBlob...)
+	require.NoError(t, os.WriteFile(filePath, w.buf, 0644))
+}
+
+func TestGGUFQwen35EndToEnd(t *testing.T) {
+	repoDir := t.TempDir()
+	writeSyntheticQwen35GGUF(t, filepath.Join(repoDir, "tiny-qwen35-Q4_0.gguf"))
+
+	repo := hub.NewLocal(repoDir)
+	hfModel, err := transformer.LoadModel(repo)
+	require.NoError(t, err)
+	assert.True(t, hfModel.IsGGUF())
+	assert.True(t, hfModel.UseCausalMask())
+	assert.Equal(t, 32, hfModel.Config.HiddenSize)
+	assert.Equal(t, 16, hfModel.Config.HeadDim)
+	assert.Equal(t, 2, hfModel.Config.FullAttentionInterval)
+	assert.Equal(t, 4, hfModel.Config.LinearConvKernelDim)
+	assert.Equal(t, 8, hfModel.Config.LinearKeyHeadDim)
+	assert.Equal(t, 8, hfModel.Config.LinearValueHeadDim)
+	assert.Equal(t, 2, hfModel.Config.LinearNumKeyHeads)
+	assert.Equal(t, 4, hfModel.Config.LinearNumValueHeads)
+	require.Contains(t, hfModel.Config.RoPEParameters, "default")
+	assert.InDelta(t, 0.25, hfModel.Config.RoPEParameters["default"].PartialRotaryFactor, 1e-6)
+
+	var refLogits [][][]float32
+	testutil.TestOfficialBackends(t, func(t *testing.T, backend compute.Backend) {
+		store := model.NewStore()
+		gm := hfModel.CreateGoMLXModel(store.RootScope())
+		assert.Equal(t, 0.0, gm.RMSNormOffset, "GGUF Qwen3.5 bakes +1.0 into norm weights")
+		assert.True(t, gm.LinearTiledKVHeads, "GGUF Qwen3.5 uses tiled V-head order")
+
+		require.NoError(t, hfModel.LoadStore(backend, store))
+
+		// Verify linear_attn variables loaded cleanly with expected shapes/quantization.
+		qkvVar := store.GetVariable("/layer_0/linear_attn/in_proj_qkv/dense/weights")
+		require.NotNil(t, qkvVar)
+		require.NotNil(t, qkvVar.Quantization())
+		assert.Equal(t, compute.GGMLQ4_0, qkvVar.Quantization().GGMLType)
+
+		convVar := store.GetVariable("/layer_0/linear_attn/conv1d_weight")
+		require.NotNil(t, convVar)
+		assert.Equal(t, []int{64, 1, 4}, convVar.Shape().Dimensions)
+
+		aLogVar := store.GetVariable("/layer_0/linear_attn/A_log")
+		require.NotNil(t, aLogVar)
+		aLogVal, err := aLogVar.Value()
+		require.NoError(t, err)
+		aLogVals := aLogVal.Value().([]float32)
+		for i, v := range aLogVals {
+			assert.InDeltaf(t, -1.5-0.3*float64(i), float64(v), 1e-5, "A_log[%d]", i)
+		}
+
+		// Run full forward pass (logits) and sentence embedding pass.
+		exec := model.MustNewExec(backend, store, func(s *model.Scope, inputs []*graph.Node) *graph.Node {
+			gm := hfModel.CreateGoMLXModel(s)
+			return gm.Logits(inputs[0], mltransformer.CallOptions{SeqLen: inputs[1]})
+		})
+		tokenIDs := tensors.FromValue([][]int32{{0, 1, 2, 3}, {4, 5, 0, 0}})
+		seqLens := tensors.FromValue([]int32{4, 2})
+		got := exec.MustExec(tokenIDs, seqLens)[0].Value().([][][]float32)
+		require.Len(t, got, 2)
+		require.Len(t, got[0], 4)
+		require.Len(t, got[0][0], 8)
+		for b := range got {
+			for s := range got[b] {
+				for v := range got[b][s] {
+					assert.False(t, math.IsNaN(float64(got[b][s][v])) || math.IsInf(float64(got[b][s][v]), 0))
+				}
+			}
+		}
+
+		if refLogits == nil {
+			refLogits = got
+		} else {
+			// xla decomposes QuantizedDense to float32 activations while go uses Q8_0 activation
+			// quantization (matching llama.cpp), yielding >0.995 cosine similarity on unnormalized logits.
+			for b := range got {
+				for s := range got[b] {
+					assert.InDeltaSlicef(t, refLogits[b][s], got[b][s], 0.1, "backend parity b=%d s=%d", b, s)
+				}
+			}
+		}
+
+		// With ParamQuantizedMatmul=false (weight-only float32 matmuls), all backends agree tightly
+		// (within TF32 rounding on CUDA).
+		store.SetParam(layers.ParamQuantizedMatmul, false)
+		execFloat := model.MustNewExec(backend, store, func(s *model.Scope, inputs []*graph.Node) *graph.Node {
+			gm := hfModel.CreateGoMLXModel(s)
+			return gm.Logits(inputs[0], mltransformer.CallOptions{SeqLen: inputs[1]})
+		})
+		gotFloat := execFloat.MustExec(tokenIDs, seqLens)[0].Value().([][][]float32)
+		for b := range gotFloat {
+			for s := range gotFloat[b] {
+				assert.InDeltaSlicef(t, refLogits[b][s], gotFloat[b][s], 5e-3, "float-matmul parity b=%d s=%d", b, s)
+			}
+		}
+	})
+}
+
+func TestGGUFQwen35RealParity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real Qwen3.5-4B GGUF parity test in -short mode")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir")
+	}
+	stSnaps, _ := filepath.Glob(filepath.Join(home, ".cache/huggingface/hub/models--Qwen--Qwen3.5-4B/snapshots/*"))
+	ggufSnaps, _ := filepath.Glob(filepath.Join(home, ".cache/huggingface/hub/models--unsloth--Qwen3.5-4B-GGUF/snapshots/*"))
+	if len(stSnaps) == 0 || len(ggufSnaps) == 0 {
+		t.Skip("cached Qwen/Qwen3.5-4B or unsloth/Qwen3.5-4B-GGUF not present")
+	}
+
+	stRepo := hub.NewLocal(stSnaps[0])
+	ggufRepo := hub.NewLocal(ggufSnaps[0]).WithVariant("Q4_0")
+
+	stModel, err := transformer.LoadModel(stRepo)
+	require.NoError(t, err)
+	ggufModel, err := transformer.LoadModel(ggufRepo)
+	require.NoError(t, err)
+
+	// 1. Verify GGUF tokenizer matches HuggingFace tokenizer.json identically.
+	stTok, err := stModel.GetTokenizer()
+	require.NoError(t, err)
+	ggufTok, err := ggufModel.GetTokenizer()
+	require.NoError(t, err)
+
+	prompts := []string{
+		"<|im_start|>user\nWhich Dutch artist painted \"Girl with a Pearl Earring\"?<|im_end|>\n<|im_start|>assistant\n",
+		"def fibonacci(n):\n    if n <= 1:\n        return n\n    return",
+		"Don't panic! Price: $19.99 (20% off) — see https://example.com/a_b?x=1.",
+		"Café naïve résumé — Munich, Zürich, 東京, 京都.",
+		"The capital of France is",
+	}
+	for _, p := range prompts {
+		assert.Equal(t, stTok.Encode(p), ggufTok.Encode(p), "tokenizer mismatch for %q", p)
+	}
+
+	// 2. Verify forward-pass logits parity between Safetensors BF16 and GGUF Q4_0.
+	backend := testutil.BuildTestBackend()
+
+	runLastTokenLogits := func(m *transformer.Model, ids []int) []float32 {
+		store := model.NewStore()
+		require.NoError(t, m.LoadStore(backend, store))
+		defer store.Finalize()
+
+		exec := model.MustNewExec(backend, store, func(s *model.Scope, tokens *graph.Node) *graph.Node {
+			gm := m.CreateGoMLXModel(s)
+			logits := gm.Logits(tokens, mltransformer.CallOptions{})
+			return graph.ConvertDType(graph.Slice(logits, graph.AxisRange(), graph.AxisElem(-1)), dtypes.Float32)
+		})
+		defer exec.Finalize()
+
+		ids32 := make([]int32, len(ids))
+		for i, id := range ids {
+			ids32[i] = int32(id)
+		}
+		tokT := tensors.FromFlatDataAndDimensions(ids32, 1, len(ids32))
+		defer tokT.FinalizeAll()
+		outT := exec.MustExec(tokT)[0]
+		defer outT.FinalizeAll()
+		var out []float32
+		outT.MustConstFlatData(func(flat any) {
+			out = append([]float32(nil), flat.([]float32)...)
+		})
+		return out
+	}
+
+	prompt := "The capital of France is"
+	ids := stTok.Encode(prompt)
+	stLogits := runLastTokenLogits(stModel, ids)
+	ggufLogits := runLastTokenLogits(ggufModel, ids)
+	require.Equal(t, len(stLogits), len(ggufLogits))
+
+	var dot, normA, normB float64
+	bestST, bestGGUF := 0, 0
+	for i := range stLogits {
+		a, b := float64(stLogits[i]), float64(ggufLogits[i])
+		dot += a * b
+		normA += a * a
+		normB += b * b
+		if stLogits[i] > stLogits[bestST] {
+			bestST = i
+		}
+		if ggufLogits[i] > ggufLogits[bestGGUF] {
+			bestGGUF = i
+		}
+	}
+	cosSim := dot / (math.Sqrt(normA) * math.Sqrt(normB))
+	t.Logf("Prompt %q: cosine_sim=%.5f, top1_st=%d (%q), top1_gguf=%d (%q)",
+		prompt, cosSim, bestST, stTok.Decode([]int{bestST}), bestGGUF, ggufTok.Decode([]int{bestGGUF}))
+	assert.Greater(t, cosSim, 0.95, "expected high cosine similarity between Safetensors and GGUF Q4_0 logits")
+	assert.Equal(t, bestST, bestGGUF, "expected matching top-1 next token")
 }

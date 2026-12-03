@@ -16,6 +16,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"flag"
@@ -25,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,15 +40,25 @@ import (
 
 var (
 	flagModel        = flag.String("model", "", "HuggingFace GGUF model repository ID (required)")
+	flagTask         = flag.String("task", "embed", "Task mode: embed or generate")
 	flagGGUFFile     = flag.String("gguf_file", "", "Specific .gguf filename to export (mutually exclusive with -quant / -all_quants)")
 	flagQuant        = flag.String("quant", "", "GGUF quantization tag to select (e.g. Q4_0, Q4_K_M, Q8_0, F16)")
 	flagAllQuants    = flag.Bool("all_quants", false, "Export all non-mmproj .gguf files in the repository as variants")
 	flagOutDir       = flag.String("out", "", "Output directory under modeltests/testdata/<name> (required)")
 	flagName         = flag.String("name", "", "Model slug name (defaults to basename of -out)")
 	flagTier         = flag.String("tier", "small", "Model size tier: small, medium, or large")
+	flagTags         = flag.String("tags", "", "Optional comma-separated tags (defaults to gguf,<task>)")
 	flagQueryPrefix  = flag.String("query_prefix", "", "Optional prefix prepended to shared query sentences")
 	flagDocPrefix    = flag.String("doc_prefix", "", "Optional prefix prepended to shared document sentences")
 	flagRefSentences = flag.String("ref_sentences", "../../../testdata/reference_sentences.json", "Path to shared reference_sentences.json")
+	flagRefPrompts   = flag.String("ref_prompts", "../../../testdata/reference_prompts.json", "Path to shared reference_prompts.json (for -task=generate)")
+	flagChatPrefix   = flag.String("chat_prefix", "", "Chat prefix prepended to non-raw prompts (for -task=generate)")
+	flagChatSuffix   = flag.String("chat_suffix", "", "Chat suffix appended to non-raw prompts (for -task=generate)")
+	flagStopTokens   = flag.String("stop_tokens", "", "Comma-separated extra stop token strings (for -task=generate)")
+	flagMaxNewTokens = flag.Int("max_new_tokens", 32, "Maximum new tokens for greedy generation (for -task=generate)")
+	flagTopK         = flag.Int("top_k", 16, "Number of prefill top-K logits to record (for -task=generate)")
+	flagLogitMaxAbs  = flag.Float64("logit_max_abs_diff", 1.0, "Logit max abs diff tolerance (for -task=generate)")
+	flagMinPrefix    = flag.Int("min_prefix_tokens", 0, "Min matching greedy tokens in teacher_forced_generate (0 = min(16, len))")
 	flagMinCosine    = flag.Float64("min_cosine", 0.9995, "Minimum cosine similarity tolerance")
 	flagMaxAbsDiff   = flag.Float64("max_abs_diff", 6e-3, "Maximum absolute element diff tolerance")
 	flagMaxMeanDiff  = flag.Float64("max_mean_diff", 1.5e-3, "Maximum mean absolute diff tolerance")
@@ -72,6 +84,16 @@ type sharedSentences struct {
 	Queries            []string `json:"queries"`
 	Documents          []string `json:"documents"`
 	TokenizerEdgeCases []string `json:"tokenizer_edge_cases"`
+}
+
+type sharedPrompt struct {
+	Name   string `json:"name"`
+	Prompt string `json:"prompt"`
+	Raw    bool   `json:"raw"`
+}
+
+type sharedPrompts struct {
+	Prompts []sharedPrompt `json:"prompts"`
 }
 
 type modelSpec struct {
@@ -119,6 +141,40 @@ type variantSpec struct {
 	Name      string         `json:"name"`
 	GGUFFile  string         `json:"gguf_file,omitempty"`
 	Embedding *embeddingSpec `json:"embedding,omitempty"`
+	Generate  *generateSpec  `json:"generate,omitempty"`
+}
+
+type generateSpec struct {
+	ChatTemplatePrefix string         `json:"chat_template_prefix,omitempty"`
+	ChatTemplateSuffix string         `json:"chat_template_suffix,omitempty"`
+	StopTokens         []string       `json:"stop_tokens,omitempty"`
+	MaxNewTokens       int            `json:"max_new_tokens,omitempty"`
+	Cases              []generateCase `json:"cases"`
+}
+
+type generateCase struct {
+	Name            string             `json:"name"`
+	Prompt          string             `json:"prompt"`
+	FormattedPrompt string             `json:"formatted_prompt,omitempty"`
+	PromptTokenIDs  []int              `json:"prompt_token_ids"`
+	PrefillTopK     []topKLogit        `json:"prefill_top_k,omitempty"`
+	GreedyTokenIDs  []int              `json:"greedy_token_ids,omitempty"`
+	GreedyText      string             `json:"greedy_text,omitempty"`
+	Tolerances      generateTolerances `json:"tolerances,omitempty"`
+}
+
+type topKLogit struct {
+	TokenID int     `json:"token_id"`
+	Text    string  `json:"text,omitempty"`
+	Logit   float32 `json:"logit"`
+}
+
+type generateTolerances struct {
+	LogitMaxAbsDiff      float64 `json:"logit_max_abs_diff,omitempty"`
+	LogitMinCosineSim    float64 `json:"logit_min_cosine_sim,omitempty"`
+	Top1MarginTolerance  float64 `json:"top1_margin_tolerance,omitempty"`
+	MinExactPrefixTokens int     `json:"min_exact_prefix_tokens,omitempty"`
+	KVCacheParityTokens  int     `json:"kvcache_parity_tokens,omitempty"`
 }
 
 type embeddingSpec struct {
@@ -325,19 +381,215 @@ func embedWithLlama(llamaModel llama.Model, pooling llama.PoolingType, normalize
 	return results, nEmbd
 }
 
-func extractLlamaTokenizerSpec(vocab llama.Vocab, texts []string) *tokenizerSpec {
+func generateWithLlama(
+	llamaModel llama.Model,
+	vocab llama.Vocab,
+	prompts []sharedPrompt,
+	chatPrefix, chatSuffix string,
+	stopTokenStrings []string,
+	maxNewTokens, topK int,
+	logitMaxAbsDiff float64,
+	minPrefixFlag int,
+) *generateSpec {
+	nVocab := int(llama.VocabNTokens(vocab))
+
+	stopIDs := make(map[llama.Token]bool)
+	if eos := llama.VocabEOS(vocab); eos >= 0 {
+		stopIDs[eos] = true
+	}
+	if eot := llama.VocabEOT(vocab); eot >= 0 {
+		stopIDs[eot] = true
+	}
+	for _, s := range stopTokenStrings {
+		toks := llama.Tokenize(vocab, s, false, true)
+		if len(toks) == 1 {
+			stopIDs[toks[0]] = true
+		}
+	}
+
+	cp := llama.ContextDefaultParams()
+	cp.NCtx = 2048
+	cp.NBatch = 512
+	cp.NUbatch = 512
+	cp.NSeqMax = 1
+	cp.Embeddings = 0
+	if *flagThreads > 0 {
+		cp.NThreads = int32(*flagThreads)
+		cp.NThreadsBatch = int32(*flagThreads)
+	}
+
+	lctx, err := llama.InitFromModel(llamaModel, cp)
+	if err != nil || lctx == 0 {
+		klog.Fatalf("llama.InitFromModel (generate) failed: %v", err)
+	}
+	defer llama.Free(lctx)
+
+	mem, _ := llama.GetMemory(lctx)
+	batch := llama.BatchInit(512, 0, 1)
+	defer llama.BatchFree(batch)
+
+	seqZero := []llama.SeqId{0}
+	var cases []generateCase
+
+	for _, entry := range prompts {
+		formatted := entry.Prompt
+		if !entry.Raw && (chatPrefix != "" || chatSuffix != "") {
+			formatted = chatPrefix + entry.Prompt + chatSuffix
+		}
+		promptToks := llama.Tokenize(vocab, formatted, true, true)
+		promptIDs := make([]int, len(promptToks))
+		for i, t := range promptToks {
+			promptIDs[i] = int(t)
+		}
+
+		// Clear both metadata and data buffers so recurrent/SSM states (e.g. Qwen3.5 DeltaNet) reset cleanly.
+		if mem != 0 {
+			_ = llama.MemoryClear(mem, true)
+		}
+		_ = batch.Clear()
+		for pos, tok := range promptToks {
+			wantLogits := pos == len(promptToks)-1
+			if err := batch.Add(tok, llama.Pos(pos), seqZero, wantLogits); err != nil {
+				klog.Fatalf("batch.Add failed for prompt %q: %v", entry.Name, err)
+			}
+		}
+		if ret, err := llama.Decode(lctx, batch); err != nil || ret != 0 {
+			klog.Fatalf("llama.Decode prefill failed for %q: ret=%d err=%v", entry.Name, ret, err)
+		}
+
+		logits, err := llama.GetLogitsIth(lctx, int32(len(promptToks)-1), nVocab)
+		if err != nil || len(logits) != nVocab {
+			klog.Fatalf("llama.GetLogitsIth prefill failed for %q: len=%d err=%v", entry.Name, len(logits), err)
+		}
+
+		// Record top-K prefill logits.
+		type idxVal struct {
+			id  int
+			val float32
+		}
+		top := make([]idxVal, 0, topK+1)
+		for id, v := range logits {
+			if len(top) < topK || v > top[len(top)-1].val {
+				top = append(top, idxVal{id: id, val: v})
+				sort.Slice(top, func(i, j int) bool { return top[i].val > top[j].val })
+				if len(top) > topK {
+					top = top[:topK]
+				}
+			}
+		}
+		prefillTopK := make([]topKLogit, len(top))
+		for i, item := range top {
+			prefillTopK[i] = topKLogit{
+				TokenID: item.id,
+				Text:    llama.Detokenize(vocab, []llama.Token{llama.Token(item.id)}, false, true),
+				Logit:   float32(math.Round(float64(item.val)*1e5) / 1e5),
+			}
+		}
+
+		// Deterministic greedy generation loop.
+		var greedyToks []llama.Token
+		nextTok := llama.Token(top[0].id)
+		curPos := len(promptToks)
+		for step := 0; step < maxNewTokens; step++ {
+			if llama.VocabIsEOG(vocab, nextTok) || stopIDs[nextTok] {
+				break
+			}
+			greedyToks = append(greedyToks, nextTok)
+			if len(greedyToks) >= maxNewTokens {
+				break
+			}
+			_ = batch.Clear()
+			if err := batch.Add(nextTok, llama.Pos(curPos), seqZero, true); err != nil {
+				klog.Fatalf("batch.Add decode failed for %q step %d: %v", entry.Name, step, err)
+			}
+			curPos++
+			if ret, err := llama.Decode(lctx, batch); err != nil || ret != 0 {
+				klog.Fatalf("llama.Decode step %d failed for %q: ret=%d err=%v", step, entry.Name, ret, err)
+			}
+			stepLogits, err := llama.GetLogitsIth(lctx, 0, nVocab)
+			if err != nil || len(stepLogits) != nVocab {
+				klog.Fatalf("llama.GetLogitsIth step %d failed for %q: err=%v", step, entry.Name, err)
+			}
+			bestID := 0
+			bestVal := stepLogits[0]
+			for id := 1; id < len(stepLogits); id++ {
+				if stepLogits[id] > bestVal {
+					bestVal = stepLogits[id]
+					bestID = id
+				}
+			}
+			nextTok = llama.Token(bestID)
+		}
+
+		greedyIDs := make([]int, len(greedyToks))
+		for i, t := range greedyToks {
+			greedyIDs[i] = int(t)
+		}
+		greedyText := llama.Detokenize(vocab, greedyToks, false, true)
+		minPrefix := minPrefixFlag
+		if minPrefix <= 0 {
+			minPrefix = min(16, len(greedyIDs))
+		}
+		kvParity := min(8, len(greedyIDs))
+
+		fmt.Fprintf(os.Stderr, "  [%s] top1=%q (%.3f), greedy=%q\n",
+			entry.Name, prefillTopK[0].Text, prefillTopK[0].Logit, greedyText)
+
+		cases = append(cases, generateCase{
+			Name:            entry.Name,
+			Prompt:          entry.Prompt,
+			FormattedPrompt: formatted,
+			PromptTokenIDs:  promptIDs,
+			PrefillTopK:     prefillTopK,
+			GreedyTokenIDs:  greedyIDs,
+			GreedyText:      greedyText,
+			Tolerances: generateTolerances{
+				LogitMaxAbsDiff:      logitMaxAbsDiff,
+				LogitMinCosineSim:    0.995,
+				Top1MarginTolerance:  0.25,
+				MinExactPrefixTokens: minPrefix,
+				KVCacheParityTokens:  kvParity,
+			},
+		})
+	}
+
+	return &generateSpec{
+		ChatTemplatePrefix: chatPrefix,
+		ChatTemplateSuffix: chatSuffix,
+		StopTokens:         stopTokenStrings,
+		MaxNewTokens:       maxNewTokens,
+		Cases:              cases,
+	}
+}
+
+func extractLlamaTokenizerSpec(vocab llama.Vocab, ggufFile *gguf.File, texts []string, skipDecodeCheck bool) *tokenizerSpec {
+	hasKey := func(key string) bool {
+		if ggufFile == nil {
+			return true
+		}
+		_, ok := ggufFile.GetKeyValue(key)
+		return ok
+	}
 	specials := make(map[string]int)
-	if id := int(llama.VocabPAD(vocab)); id >= 0 {
-		specials["pad"] = id
+	if hasKey(gguf.KeyTokenizerPaddingID) {
+		if id := int(llama.VocabPAD(vocab)); id >= 0 {
+			specials["pad"] = id
+		}
 	}
-	if id := int(llama.VocabBOS(vocab)); id >= 0 {
-		specials["bos"] = id
+	if hasKey(gguf.KeyTokenizerBosID) {
+		if id := int(llama.VocabBOS(vocab)); id >= 0 {
+			specials["bos"] = id
+		}
 	}
-	if id := int(llama.VocabEOS(vocab)); id >= 0 {
-		specials["eos"] = id
+	if hasKey(gguf.KeyTokenizerEosID) {
+		if id := int(llama.VocabEOS(vocab)); id >= 0 {
+			specials["eos"] = id
+		}
 	}
-	if id := int(llama.VocabMASK(vocab)); id >= 0 {
-		specials["mask"] = id
+	if hasKey(gguf.KeyTokenizerMaskID) {
+		if id := int(llama.VocabMASK(vocab)); id >= 0 {
+			specials["mask"] = id
+		}
 	}
 
 	seen := make(map[string]bool)
@@ -359,9 +611,7 @@ func extractLlamaTokenizerSpec(vocab llama.Vocab, texts []string) *tokenizerSpec
 			TokenIDs:           ids,
 			Decoded:            dec,
 			DecodedSkipSpecial: decSkip,
-			// llama.cpp Detokenize concatenates special tokens without spaces (e.g. "china?[SEP]"),
-			// which differs from HuggingFace WordPiece Decode ("[CLS] ... china? [SEP]").
-			SkipDecodeCheck: true,
+			SkipDecodeCheck:    skipDecodeCheck,
 		})
 	}
 	return &tokenizerSpec{
@@ -432,13 +682,48 @@ func main() {
 	}
 
 	var sentences []string
-	for _, q := range shared.Queries {
-		sentences = append(sentences, *flagQueryPrefix+q)
+	var prompts []sharedPrompt
+	var tokTexts []string
+	var stopTokens []string
+
+	task := strings.ToLower(strings.TrimSpace(*flagTask))
+	switch task {
+	case "embed":
+		for _, q := range shared.Queries {
+			sentences = append(sentences, *flagQueryPrefix+q)
+		}
+		for _, d := range shared.Documents {
+			sentences = append(sentences, *flagDocPrefix+d)
+		}
+		tokTexts = append(append([]string(nil), sentences...), shared.TokenizerEdgeCases...)
+	case "generate":
+		promptBytes, err := os.ReadFile(*flagRefPrompts)
+		if err != nil {
+			klog.Fatalf("Failed to read %q: %v", *flagRefPrompts, err)
+		}
+		var sp sharedPrompts
+		if err := json.Unmarshal(promptBytes, &sp); err != nil {
+			klog.Fatalf("Failed to parse %q: %v", *flagRefPrompts, err)
+		}
+		prompts = sp.Prompts
+		for _, p := range prompts {
+			formatted := p.Prompt
+			if !p.Raw && (*flagChatPrefix != "" || *flagChatSuffix != "") {
+				formatted = *flagChatPrefix + p.Prompt + *flagChatSuffix
+			}
+			tokTexts = append(tokTexts, formatted)
+		}
+		tokTexts = append(tokTexts, shared.TokenizerEdgeCases...)
+		if *flagStopTokens != "" {
+			for _, st := range strings.Split(*flagStopTokens, ",") {
+				if st = strings.TrimSpace(st); st != "" {
+					stopTokens = append(stopTokens, st)
+				}
+			}
+		}
+	default:
+		klog.Fatalf("Unsupported -task %q (expected embed or generate)", *flagTask)
 	}
-	for _, d := range shared.Documents {
-		sentences = append(sentences, *flagDocPrefix+d)
-	}
-	tokTexts := append(append([]string(nil), sentences...), shared.TokenizerEdgeCases...)
 
 	repo := hub.New(*flagModel)
 	if err := repo.DownloadInfo(false); err != nil {
@@ -491,7 +776,25 @@ func main() {
 
 		vocab := llama.ModelGetVocab(lm)
 		if tokSpec == nil {
-			tokSpec = extractLlamaTokenizerSpec(vocab, tokTexts)
+			gf, _ := gguf.Open(localPath)
+			// llama.cpp Detokenize concatenates WordPiece special tokens without spaces (e.g. "china?[SEP]"),
+			// so skip decode check for embed mode; enable for BPE/generate models where Detokenize matches HF.
+			tokSpec = extractLlamaTokenizerSpec(vocab, gf, tokTexts, task == "embed")
+		}
+
+		if task == "generate" {
+			genSpec := generateWithLlama(
+				lm, vocab, prompts,
+				*flagChatPrefix, *flagChatSuffix, stopTokens,
+				*flagMaxNewTokens, *flagTopK, *flagLogitMaxAbs, *flagMinPrefix,
+			)
+			llama.ModelFree(lm)
+			variants = append(variants, variantSpec{
+				Name:     vName,
+				GGUFFile: ggufFile,
+				Generate: genSpec,
+			})
+			continue
 		}
 
 		promptToks := make([][]llama.Token, len(sentences))
@@ -532,21 +835,35 @@ func main() {
 		modelName = filepath.Base(*flagOutDir)
 	}
 
+	tags := []string{"gguf", task}
+	if *flagTags != "" {
+		tags = nil
+		for _, tag := range strings.Split(*flagTags, ",") {
+			if tag = strings.TrimSpace(tag); tag != "" {
+				tags = append(tags, tag)
+			}
+		}
+	}
+
+	mOpts := modelOptions{
+		CausalMask: boolPtr(causalMask),
+	}
+	if task == "embed" {
+		mOpts.ApproximateGelu = boolPtr(true) // llama.cpp uses tanh-approximate GELU
+	}
+
 	spec := modelSpec{
-		Name:     modelName,
-		Family:   "transformer",
-		Format:   "gguf",
-		RepoID:   *flagModel,
-		Revision: revision,
-		SizeTier: *flagTier,
-		Tags:     []string{"gguf", "embed"},
-		ModelOptions: modelOptions{
-			CausalMask:      boolPtr(causalMask),
-			ApproximateGelu: boolPtr(true), // llama.cpp uses tanh-approximate GELU
-		},
+		Name:         modelName,
+		Family:       "transformer",
+		Format:       "gguf",
+		RepoID:       *flagModel,
+		Revision:     revision,
+		SizeTier:     *flagTier,
+		Tags:         tags,
+		ModelOptions: mOpts,
 		Provenance: provenance{
 			Generator:      "modeltests/internal/generators/yzma",
-			Command:        strings.Join(os.Args, " "),
+			Command:        "go run . " + strings.Join(os.Args[1:], " "),
 			RuntimeVersion: fmt.Sprintf("yzma/%s (llama.cpp %s)", "v1.32.0", download.DefaultVersion),
 			DType:          "fp32",
 			Device:         *flagProcessor,
@@ -556,13 +873,15 @@ func main() {
 		Variants:  variants,
 	}
 
-	specBytes, err := json.MarshalIndent(spec, "", "  ")
-	if err != nil {
-		klog.Fatalf("json.MarshalIndent failed: %v", err)
+	var specBuf bytes.Buffer
+	enc := json.NewEncoder(&specBuf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(spec); err != nil {
+		klog.Fatalf("json.Encode failed: %v", err)
 	}
-	specBytes = append(specBytes, '\n')
 	specPath := filepath.Join(*flagOutDir, "spec.json")
-	if err := os.WriteFile(specPath, specBytes, 0644); err != nil {
+	if err := os.WriteFile(specPath, specBuf.Bytes(), 0644); err != nil {
 		klog.Fatalf("Failed writing %q: %v", specPath, err)
 	}
 	fmt.Fprintf(os.Stderr, "Wrote %s (%d variants)\n", specPath, len(variants))

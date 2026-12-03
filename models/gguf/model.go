@@ -1,6 +1,7 @@
 package gguf
 
 import (
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -66,6 +67,107 @@ func SelectGGUFFile(files []string) string {
 		}
 	}
 	return candidates[0]
+}
+
+// SelectGGUFFileForVariant selects a .gguf file from files matching variant.
+//
+// If variant is empty, it falls back to [SelectGGUFFile].
+// Otherwise, it matches in order:
+//  1. Exact relative path (case-sensitive, then case-insensitive; also trying variant+".gguf").
+//  2. Basename match (case-insensitive, with or without ".gguf" suffix).
+//  3. Delimited quantization tag match (e.g., "Q4_K_M", "UD-Q4_K_XL", "BF16") or parent directory match.
+//
+// Auxiliary multimodal projector files ("mmproj*") are excluded unless variant itself mentions "mmproj".
+// Returns an error listing available files when zero or multiple ambiguous files match.
+func SelectGGUFFileForVariant(files []string, variant string) (string, error) {
+	if len(files) == 0 {
+		return "", errors.Errorf("gguf: no .gguf files available")
+	}
+	variant = strings.TrimSpace(variant)
+	if variant == "" {
+		return SelectGGUFFile(files), nil
+	}
+
+	wantMMProj := strings.Contains(strings.ToLower(variant), "mmproj")
+	candidates := make([]string, 0, len(files))
+	for _, f := range files {
+		base := strings.ToLower(path.Base(filepath.ToSlash(f)))
+		if !wantMMProj && strings.HasPrefix(base, "mmproj") {
+			continue
+		}
+		candidates = append(candidates, f)
+	}
+	if len(candidates) == 0 {
+		return "", errors.Errorf("gguf: no .gguf file matches variant %q; available files: %s",
+			variant, strings.Join(files, ", "))
+	}
+
+	withGGUF := variant
+	if !strings.HasSuffix(strings.ToLower(withGGUF), ".gguf") {
+		withGGUF += ".gguf"
+	}
+
+	// Pass 1a: exact relative path (case-sensitive).
+	for _, f := range candidates {
+		norm := filepath.ToSlash(f)
+		if norm == variant || norm == withGGUF {
+			return f, nil
+		}
+	}
+
+	// Pass 1b: exact relative path (case-insensitive).
+	var matches []string
+	for _, f := range candidates {
+		norm := filepath.ToSlash(f)
+		if strings.EqualFold(norm, variant) || strings.EqualFold(norm, withGGUF) {
+			matches = append(matches, f)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return "", errors.Errorf("gguf: variant %q is ambiguous, matches %d files: %s",
+			variant, len(matches), strings.Join(matches, ", "))
+	}
+
+	// Pass 2: basename match (case-insensitive, with or without .gguf).
+	for _, f := range candidates {
+		base := path.Base(filepath.ToSlash(f))
+		if strings.EqualFold(base, variant) || strings.EqualFold(base, withGGUF) {
+			matches = append(matches, f)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return "", errors.Errorf("gguf: variant %q is ambiguous, matches %d files: %s",
+			variant, len(matches), strings.Join(matches, ", "))
+	}
+
+	// Pass 3: delimited quantization tag or parent directory match.
+	tag := variant
+	if strings.HasSuffix(strings.ToLower(tag), ".gguf") {
+		tag = tag[:len(tag)-len(".gguf")]
+	}
+	for _, f := range candidates {
+		norm := filepath.ToSlash(f)
+		dir := path.Base(path.Dir(norm))
+		if matchesGGUFQuantTag(norm, tag) || (dir != "." && dir != "/" && strings.EqualFold(dir, tag)) {
+			matches = append(matches, f)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return "", errors.Errorf("gguf: variant %q is ambiguous, matches %d files: %s",
+			variant, len(matches), strings.Join(matches, ", "))
+	}
+
+	return "", errors.Errorf("gguf: no .gguf file matches variant %q; available files: %s",
+		variant, strings.Join(candidates, ", "))
 }
 
 // matchesGGUFQuantTag checks whether a .gguf filename carries tag as a delimited token
@@ -154,7 +256,8 @@ func (m *Model) WithFile(filename string) *Model {
 	return m
 }
 
-// Load downloads the preferred .gguf file from the repo (see [SelectGGUFFile] and [Model.WithFile]) and parses it.
+// Load downloads the preferred .gguf file from the repo (see [Model.WithFile],
+// [hub.Repo.Variant], [SelectGGUFFileForVariant], and [SelectGGUFFile]) and parses it.
 func (m *Model) Load() error {
 	if m.preferredFile != "" {
 		return m.loadFiles([]string{m.preferredFile})
@@ -166,7 +269,11 @@ func (m *Model) Load() error {
 	if len(files) == 0 {
 		return errors.Errorf("gguf: no .gguf file found in repository")
 	}
-	return m.loadFiles([]string{SelectGGUFFile(files)})
+	selected, err := SelectGGUFFileForVariant(files, m.Repo.Variant())
+	if err != nil {
+		return err
+	}
+	return m.loadFiles([]string{selected})
 }
 
 // LoadAll downloads all .gguf files from the repo.

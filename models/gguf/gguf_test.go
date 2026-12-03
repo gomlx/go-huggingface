@@ -374,3 +374,77 @@ func TestSelectGGUFFile(t *testing.T) {
 	}))
 	assert.Equal(t, "", SelectGGUFFile(nil))
 }
+
+func TestSelectGGUFFileForVariant(t *testing.T) {
+	unslothQwenFiles := []string{
+		"Qwen3.5-4B-BF16.gguf",
+		"Qwen3.5-4B-IQ4_NL.gguf",
+		"Qwen3.5-4B-Q4_0.gguf",
+		"Qwen3.5-4B-Q4_1.gguf",
+		"Qwen3.5-4B-Q4_K_M.gguf",
+		"Qwen3.5-4B-Q4_K_S.gguf",
+		"Qwen3.5-4B-Q8_0.gguf",
+		"Qwen3.5-4B-UD-Q4_K_XL.gguf",
+		"mmproj-BF16.gguf",
+		"mmproj-F16.gguf",
+		"mmproj-F32.gguf",
+	}
+
+	// Empty variant falls back to default SelectGGUFFile (Q4_K_M).
+	got, err := SelectGGUFFileForVariant(unslothQwenFiles, "")
+	require.NoError(t, err)
+	assert.Equal(t, "Qwen3.5-4B-Q4_K_M.gguf", got)
+
+	// Quantization tag matching (case-insensitive).
+	got, err = SelectGGUFFileForVariant(unslothQwenFiles, "q4_k_m")
+	require.NoError(t, err)
+	assert.Equal(t, "Qwen3.5-4B-Q4_K_M.gguf", got)
+
+	got, err = SelectGGUFFileForVariant(unslothQwenFiles, "UD-Q4_K_XL")
+	require.NoError(t, err)
+	assert.Equal(t, "Qwen3.5-4B-UD-Q4_K_XL.gguf", got)
+
+	got, err = SelectGGUFFileForVariant(unslothQwenFiles, "Q4_K_XL")
+	require.NoError(t, err)
+	assert.Equal(t, "Qwen3.5-4B-UD-Q4_K_XL.gguf", got)
+
+	// BF16 excludes mmproj-BF16.gguf and selects the main LLM file.
+	got, err = SelectGGUFFileForVariant(unslothQwenFiles, "BF16")
+	require.NoError(t, err)
+	assert.Equal(t, "Qwen3.5-4B-BF16.gguf", got)
+
+	// Explicitly mentioning mmproj allows selecting the multimodal projector file.
+	got, err = SelectGGUFFileForVariant(unslothQwenFiles, "mmproj-BF16")
+	require.NoError(t, err)
+	assert.Equal(t, "mmproj-BF16.gguf", got)
+
+	// Exact filename match.
+	got, err = SelectGGUFFileForVariant(unslothQwenFiles, "Qwen3.5-4B-Q8_0.gguf")
+	require.NoError(t, err)
+	assert.Equal(t, "Qwen3.5-4B-Q8_0.gguf", got)
+
+	// Subdirectory / basename matching.
+	nestedFiles := []string{
+		"Q4_K_M/model-q4.gguf",
+		"Q8_0/model-q8.gguf",
+	}
+	got, err = SelectGGUFFileForVariant(nestedFiles, "Q8_0")
+	require.NoError(t, err)
+	assert.Equal(t, "Q8_0/model-q8.gguf", got)
+
+	got, err = SelectGGUFFileForVariant(nestedFiles, "model-q4.gguf")
+	require.NoError(t, err)
+	assert.Equal(t, "Q4_K_M/model-q4.gguf", got)
+
+	// Ambiguous variant returns an error listing matches.
+	_, err = SelectGGUFFileForVariant(unslothQwenFiles, "Q4")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ambiguous")
+	assert.Contains(t, err.Error(), "Qwen3.5-4B-Q4_K_M.gguf")
+
+	// Missing variant returns an error listing available files.
+	_, err = SelectGGUFFileForVariant(unslothQwenFiles, "Q2_K")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no .gguf file matches variant")
+	assert.Contains(t, err.Error(), "Qwen3.5-4B-Q4_K_M.gguf")
+}

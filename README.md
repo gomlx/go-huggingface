@@ -22,9 +22,51 @@ See examples:
   a small library that provides easy access to this specific dataset, and serves as an example of how to access others.
   It includes [benchmark_embed](https://github.com/gomlx/go-huggingface/tree/main/examples/msmarco/benchmark_embed/),
   a command-line benchmark of sentence embeddings, that also serves as an example of how to use the library.
-* [Tencent's KaLM-Embedding-Gemma3-12B-2511 Sentence Encoder](https://github.com/gomlx/go-huggingface/tree/main/examples/kalmgemma3): 
-  a small library that makes it trivial to use this model and serves as an example of how to use others.
-* [BAAI (Beijing Academy of Artificial Intelligence) BGE Small Sentence Embedder (English) v1.5](https://github.com/gomlx/go-huggingface/tree/main/examples/BAAI-bge-small-en-v1.5): a small and very performant sentence embedder (BERT-based).
+* [Databricks Dolly 15k dataset](https://github.com/gomlx/go-huggingface/tree/main/examples/dolly):
+  a small library with a pre-generated Go struct schema for the instruction-following dataset.
+  It includes [benchmark_generate](https://github.com/gomlx/go-huggingface/tree/main/examples/dolly/benchmark_generate/),
+  a command-line benchmark and example for text generation (supporting GoMLX models, Ollama, and teacher-forced comparisons).
+
+### Models Known to Work
+
+The models below are verified end-to-end against independent reference runtimes (PyTorch/HuggingFace and `llama.cpp`) in [`modeltests/`](https://github.com/gomlx/go-huggingface/tree/main/modeltests) (see [`docs/ModelTests.md`](https://github.com/gomlx/go-huggingface/blob/main/docs/ModelTests.md)).
+
+Many other variants, or similar models also work, but we don't keep track of them.
+
+Also, it's generally very easy to add support to new models (at least if they fit in my memory/GPU), just create an issue for models you would like to see supported. 
+
+* **Generative LLMs**:
+  * `Qwen/Qwen3.5-4B` (SafeTensors, BF16 — hybrid Gated DeltaNet + gated GQA)
+  * `unsloth/Qwen3.5-4B-GGUF` (GGUF — e.g., `:Q4_0`, `:Q4_K_M`, etc.)
+  * `google/gemma-4-E2B-it` and `google/gemma-4-E4B-it` (SafeTensors, BF16 — gated repos)
+* **Sentence Embedders**:
+  * `BAAI/bge-small-en-v1.5` (SafeTensors, FP32)
+  * `sentence-transformers/all-MiniLM-L6-v2` (SafeTensors, FP32)
+  * `ChristianAzinn/bge-base-en-v1.5-gguf` (GGUF, e.g., `:Q4_0`)
+  * `second-state/All-MiniLM-L6-v2-Embedding-GGUF` (GGUF — all 13 quantizations: `Q2_K` through `Q8_0` and `F16`)
+  * `tencent/KaLM-Embedding-Gemma3-12B-2511` (SafeTensors, BF16)
+* **Time-Series & Vision**:
+  * `mistralai/Timestral-28M` and `mistralai/Timestral-123M` (time-series forecasting, `models/timestral`)
+  * Segment Anything 2 (`models/sam2`)
+
+### How To Specify A Model
+
+`hub.New(spec)` (and CLI tools such as `hubinfo`, `benchmark_embed`, and `benchmark_generate`) accepts a repository specifier of the form:
+
+```text
+<owner>/<repo>[@<revision>][:<variant>]
+```
+
+* **`<owner>/<repo>`**: Standard HuggingFace Hub repository ID (e.g., `Qwen/Qwen3.5-4B`, `BAAI/bge-small-en-v1.5`, `unsloth/Qwen3.5-4B-GGUF`).
+* **`@<revision>`** *(optional)*: Git branch, tag, or 40-character commit SHA to pin (defaults to `main`). Programmatic equivalent: `repo.WithRevision(rev)`.
+* **`:<variant>`** *(optional)*: Sub-variant selector, most commonly used to pick a specific GGUF quantization in multi-file `.gguf` repositories (e.g., `:Q4_K_M`, `:Q4_0`, `:UD-Q4_K_XL`, `:BF16`, or an exact `.gguf` filename). When omitted for a multi-file GGUF repository, `go-huggingface` automatically picks a default quantization (preferring `Q4_K_M`) while ignoring vision-projector `mmproj*` files unless explicitly requested. Programmatic equivalent: `repo.WithVariant(variant)`.
+
+Examples:
+
+* `Qwen/Qwen3.5-4B` — default `main` revision, SafeTensors weights.
+* `unsloth/Qwen3.5-4B-GGUF:Q4_0` — `Q4_0` quantization from the GGUF repo (`Qwen3.5-4B-Q4_0.gguf`).
+* `unsloth/Qwen3.5-4B-GGUF@main:UD-Q4_K_XL` — explicit `main` revision and `UD-Q4_K_XL` quantization.
+* `google/gemma-4-E4B-it@<commit-sha>` — pinned to an exact commit hash (skips the Hub revision-info lookup when cached).
 
 
 ---

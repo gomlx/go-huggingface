@@ -129,9 +129,20 @@ func LoadModel(repo *hub.Repo) (*Model, error) {
 	hasInfo := repo.DownloadInfo(false) == nil
 	if hasInfo {
 		hasSafeTensors := m.detectRepoFormats()
-		if !hasSafeTensors && len(m.ggufFiles) > 0 {
-			m.isGGUF = true
-			m.ggufFile = gguf.SelectGGUFFile(m.ggufFiles)
+		if len(m.ggufFiles) > 0 {
+			if !hasSafeTensors {
+				selected, err := gguf.SelectGGUFFileForVariant(m.ggufFiles, repo.Variant())
+				if err != nil {
+					return nil, fmt.Errorf("failed to select GGUF file in repo %q: %w", repo.String(), err)
+				}
+				m.isGGUF = true
+				m.ggufFile = selected
+			} else if repo.Variant() != "" {
+				if selected, err := gguf.SelectGGUFFileForVariant(m.ggufFiles, repo.Variant()); err == nil {
+					m.isGGUF = true
+					m.ggufFile = selected
+				}
+			}
 		}
 		if !repo.HasFile("config.json") && !m.isGGUF {
 			return nil, fmt.Errorf("config.json is missing or failed to download from repo")
@@ -259,7 +270,7 @@ func (m *Model) detectCausalMask() bool {
 	// 3. Known decoder types:
 	switch modelType {
 	case "gemma", "gemma2", "gemma3", "gemma3_text", "gemma4", "gemma4_text",
-		"llama", "mistral", "qwen", "qwen2", "qwen3", "qwen3_5", "qwen3_5_text",
+		"llama", "mistral", "qwen", "qwen2", "qwen3", "qwen3_5", "qwen3_5_text", "qwen35",
 		"gpt2", "gpt_neox", "opt", "phi", "phi3", "starcoder", "starcoder2", "falcon", "deepseek":
 		return true
 	}

@@ -45,12 +45,11 @@ import (
 )
 
 var (
-	flagModel    = flag.String("model", kalmgemma3.Repository, fmt.Sprintf("Model repository to use. Examples: %q, %q, %q", kalmgemma3.Repository, bge.Repository, minilmgguf.Repository))
-	flagGGUFFile = flag.String("gguf_file", "",
-		"Specific .gguf filename to load when -model is a multi-file GGUF repository. "+
-			"When empty, selects by community preference order: "+
-			"Q4_K_M, Q4_K_S, Q5_K_M, Q5_K_S, Q8_0, Q6_K, Q5_1, Q5_0, Q4_1, Q4_0, IQ4_NL, Q3_K_M, Q3_K_L, Q3_K_S, Q2_K, F16, BF16, F32 "+
-			"(falling back to the first non-mmproj .gguf file).")
+	flagModel = flag.String("model", kalmgemma3.Repository,
+		fmt.Sprintf("Model repository to use, optionally with @<revision> and/or :<variant> "+
+			"(e.g. a GGUF quantization tag like :Q4_K_M or filename; defaults to Q4_K_M preference order for multi-file GGUF repos). "+
+			"Examples: %q, %q, %q, %q",
+			kalmgemma3.Repository, bge.Repository, minilmgguf.Repository, minilmgguf.Repository+":Q8_0"))
 	flagApproxGelu = flag.Bool("approx_gelu", true,
 		"Use tanh-approximate GELU (matches GoMLX default and llama.cpp ggml_gelu); set false for exact erf GELU.")
 	flagForceFloat32 = flag.Bool("force_f32", false,
@@ -134,9 +133,6 @@ func main() {
 		}
 		m.WithApproximateGelu(*flagApproxGelu)
 		m.WithForceFloat32(*flagForceFloat32)
-		if *flagGGUFFile != "" {
-			m.WithGGUFFile(*flagGGUFFile)
-		}
 		return m, nil
 	})
 	if hfModel.IsGGUF() {
@@ -306,8 +302,6 @@ type SpeedStats struct {
 	Elapsed                  time.Duration
 	CPUElapsed               time.Duration
 	MaxRSSBytes              int64
-	IsWarmup                 bool
-	UniqueShapes             int
 }
 
 // DiffStats holds accumulators for comparing embeddings between two backends.
@@ -512,7 +506,6 @@ func runBenchmark(backend compute.Backend, embedExec *model.Exec, testBackend co
 	// Process batches and observe performance.
 	startTime, startCPUTime := time.Now(), cpuTime()
 	var speedStats SpeedStats
-	speedStats.IsWarmup = isWarmup
 	var diffStats DiffStats
 
 	expectedNumQueries := limit
@@ -681,7 +674,8 @@ func runBenchmark(backend compute.Backend, embedExec *model.Exec, testBackend co
 	speedStats.CPUElapsed = cpuTime() - startCPUTime
 	speedStats.MaxRSSBytes = maxRSSBytes()
 	if isWarmup {
-		speedStats.UniqueShapes = mapLen(&seenShapes)
+		fmt.Printf("Total duration: %v (%d unique shapes)\n", humanize.Duration(speedStats.Elapsed), mapLen(&seenShapes))
+		return
 	}
 	fmt.Printf("Total duration: %v\n", humanize.Duration(speedStats.Elapsed))
 
@@ -714,11 +708,6 @@ func ReportSpeed(s *SpeedStats) {
 		cpuTimePerPassage,
 		"N/A",
 		"N/A",
-	}
-	if s.IsWarmup {
-		names = append(names, "Unique Shapes")
-		totals = append(totals, humanize.Count(s.UniqueShapes))
-		speeds = append(speeds, "N/A")
 	}
 	baseStyle := lipgloss.NewStyle().Padding(0, 1)
 	t := table.New().

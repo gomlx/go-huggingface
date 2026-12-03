@@ -48,6 +48,8 @@ modeltests/
 │   │   └── embeddings.f32
 │   ├── qwen3.5-4b/                    # Hybrid Gated DeltaNet + full attention generative LLM
 │   │   └── spec.json
+│   ├── qwen3.5-4b-gguf/               # Qwen3.5-4B GGUF quantized generative LLM (Q4_0)
+│   │   └── spec.json
 │   ├── gemma4-e4b/                    # Gemma 4 generative LLM
 │   │   └── spec.json
 │   └── timestral/
@@ -341,7 +343,7 @@ All golden files **must** be produced by an independent reference runtime (never
 - Built on the battle-tested `llama.cpp` loader, pooling, and GGUF resolution logic from `../benchmarks/yzma_embedder/main.go`.
 - **Key difference from `yzma_embedder`**: Uses `llama.cpp`'s own `llama.Tokenize` and `llama.Detokenize` (via `llama.ModelGetVocab`) to produce the reference token IDs and decoded strings—ensuring `go-huggingface`'s embedded GGUF tokenizer is tested against true `llama.cpp` output!
 - Supports `-all_quants` to iterate over every `.gguf` file in a multi-quantization HuggingFace repo and emit all variants + `.f32` files into one `testdata/<model>/` directory in a single run.
-- Extensible to GGUF generative LLMs (`-task=generate`) using `llama.Decode` + `llama.GetLogitsIth` for top-K logits and greedy generation.
+- Supports `-task=generate` for GGUF generative LLMs using `llama.Decode` + `llama.GetLogitsIth` for prefill top-K logits and greedy generation (clearing recurrent/SSM state via `llama.MemoryClear(mem, true)` between prompts).
 
 ---
 
@@ -357,6 +359,7 @@ All golden files **must** be produced by an independent reference runtime (never
 | `minilm-l6-v2-gguf` | `second-state/All-MiniLM-L6-v2-Embedding-GGUF` | GGUF | Transformer / Tokenize + Embed | **All 13 supported quants**: `Q2_K`, `Q3_K_S`, `Q3_K_M`, `Q3_K_L`, `Q4_0`, `Q4_K_S`, `Q4_K_M`, `Q5_0`, `Q5_K_S`, `Q5_K_M`, `Q6_K`, `Q8_0`, `F16` | `small` | Go `yzma` (`llama.cpp`) |
 | `kalm-gemma3-12b` | `tencent/KaLM-Embedding-Gemma3-12B-2511` | SafeTensors | Transformer / Tokenize + Embed | Default (BF16) | `large` | Python (`sentence-transformers`) |
 | `qwen3.5-4b` | `Qwen/Qwen3.5-4B` | SafeTensors | Transformer / Tokenize + Generate | Default (BF16) | `medium` | Python (`transformers`) |
+| `qwen3.5-4b-gguf` | `unsloth/Qwen3.5-4B-GGUF` | GGUF | Transformer / Tokenize + Generate | `Q4_0` | `medium` | Go `yzma` (`llama.cpp`) |
 | `gemma4-e4b` | `google/gemma-4-E4B-it` | SafeTensors | Transformer / Tokenize + Generate | Default (BF16, gated) | `medium` | Python (`transformers`) |
 | `timestral` | `mistralai/Timestral-28M` & `123M` | SafeTensors | TimeSeries / Forecast | `28m`, `123m` | `small` | Python (PyTorch) |
 
@@ -446,7 +449,7 @@ go test -v -p=1 ./modeltests -modeltests \
 3. **Phase 3 — Populate Initial Model Roster (Done)**:
    - Generated specs & golden `.f32` files for `baai-bge-small-en-v1.5`, `sentence-transformers-all-minilm-l6-v2`, `bge-base-en-v1.5-gguf`, `minilm-l6-v2-gguf` (all 13 quantizations), `kalm-gemma3-12b`, `qwen3.5-4b`, `gemma4-e4b`, and `timestral` (28M & 123M).
 4. **Phase 4 — Clean Up Redundant Example Tests (Done)**:
-   - Removed redundant parity tests and golden `.txt`/`.f32` test files from `examples/BAAI-bge-small-en-v1.5`, `examples/minilm-l6-v2-gguf`, `examples/kalmgemma3`, and `examples/timestral` while preserving helper packages and runnable demos (`gemma4-e4bit/demo`, `dolly/browse`, `msmarco/benchmark_embed`, `timestral/main.go`).
+   - Removed redundant parity tests and golden `.txt`/`.f32` test files from `examples/BAAI-bge-small-en-v1.5`, `examples/minilm-l6-v2-gguf`, `examples/kalmgemma3`, and `examples/timestral` while preserving helper packages and runnable demos (`gemma4-e4bit/demo`, `dolly/benchmark_generate`, `msmarco/benchmark_embed`, `timestral/main.go`).
    - Removed superseded `internal/testing/` and legacy `internal/py/{embed_sentence,tokenize_bge}.py`.
 5. **Phase 5 — Parallel `onnx-gomlx/modeltests/` (Next)**:
    - Create a matching `modeltests/` suite inside `onnx-gomlx` (using the same `-modeltests`, `-backends`, `spec.json`, and `.f32` conventions), starting with `KnightsAnalytics/all-MiniLM-L6-v2` and other ONNX models.

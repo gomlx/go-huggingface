@@ -64,8 +64,8 @@ github.com/gomlx/go-darwinml v0.1.16-0.20261202204250-bb2257c1466e h1:mH3P5aZAI8
 github.com/gomlx/go-darwinml v0.1.16-0.20261202204250-bb2257c1466e/go.mod h1:BsUcchnrCc6VMFLSGBTnmp7+73nadoLfJVlKanYR9H8=
 github.com/gomlx/go-xla v0.4.38-0.20261202204254-8e0195843d79 h1:0GEwCuiAMB9c0JmDgvgGQFZgJQXo9iIDsqF4EbVqb+M=
 github.com/gomlx/go-xla v0.4.38-0.20261202204254-8e0195843d79/go.mod h1:zo5OybC27y2grDEZ5ghisGDiU23tpi/VX/a57pnq6js=
-github.com/gomlx/gomlx v0.28.44-0.20261202204331-3522d3b261fa h1:a2v52KxHtFZ82czbTtX0qFN3sn3WK5jS4EbeUsHrvNo=
-github.com/gomlx/gomlx v0.28.44-0.20261202204331-3522d3b261fa/go.mod h1:l5iyVDBFMQ3qqAblJ7/6MyxVypraHugIb5HCaTKDiDY=
+github.com/gomlx/gomlx v0.28.44-0.20261203095218-4453a348e89e h1:wgfszZ5LaVQPpHdkyTyFXZU7u8r9oMPw2GnJGY45RKY=
+github.com/gomlx/gomlx v0.28.44-0.20261203095218-4453a348e89e/go.mod h1:l5iyVDBFMQ3qqAblJ7/6MyxVypraHugIb5HCaTKDiDY=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=

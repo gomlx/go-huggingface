@@ -40,7 +40,7 @@ go-huggingface/
 │   └── ModelTests.md            # Architecture & developer guide for full model tests (modeltests/)
 ├── examples/
 │   ├── BAAI-bge-small-en-v1.5/  # BGE Small repo constants & README
-│   ├── dolly/                   # Dolly dataset browser demo
+│   ├── dolly/                   # Dolly dataset schema & generation benchmark (`benchmark_generate`)
 │   ├── gemma4-e4bit/            # Gemma 4 E4B interactive generation demo
 │   ├── kalmgemma3/              # KaLM-Gemma3 12B repo helpers & task prompts
 │   ├── minilm-l6-v2-gguf/       # GGUF MiniLM repo constants
@@ -73,7 +73,7 @@ go-huggingface/
 ### 3.1. `hub`
 Manages downloading and access to HuggingFace repositories.
 - **Three Repository Modes**:
-  1. **Remote (`hub.New(id)`)**: Downloads from HuggingFace Hub into the local cache (`~/.cache/huggingface/hub/` or `$XDG_CACHE_HOME/huggingface/hub/`).
+  1. **Remote (`hub.New(id)`)**: Downloads from HuggingFace Hub into the local cache (`~/.cache/huggingface/hub/` or `$XDG_CACHE_HOME/huggingface/hub/`). `id` supports the inline `<owner>/<repo>[@<revision>][:<variant>]` syntax (parsed by `hub.ParseRepoSpec`), setting `Repo.Revision()` and `Repo.Variant()` while keeping `Repo.ID` clean for cache compatibility.
   2. **Local (`hub.NewLocal(dir)`)**: Reads directly from a local folder on disk without any network requests. Useful for offline environments, `git clone` checkouts, or Docker images.
   3. **Embedded (`hub.NewEmbed(fsys, subDir)`)**: Reads directly from an `fs.FS` (e.g., `//go:embed`). Operates fully in-memory.
 - **Preferred File Access APIs**:
@@ -111,7 +111,7 @@ Manages downloading and access to HuggingFace repositories.
 - Features pure-Go dequantizers and raw `Uint8` GGML block loaders (`ReadTensorRaw`, `ToGGMLQuantType`) for standard and k-quant block formats:
   - `Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`
   - `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K`
-- Provides multi-file `.gguf` quantization selection (`SelectGGUFFile`, preferring `Q4_K_M` first, overridable via `Model.WithFile`) and embedded tokenizer extraction (`File.TokenizerParams`, `File.LoadTokenizer`).
+- Provides multi-file `.gguf` quantization selection (`SelectGGUFFile`, preferring `Q4_K_M` first, `SelectGGUFFileForVariant` reading `hub.Repo.Variant()` such as `:Q4_K_M` or `:UD-Q4_K_XL`, overridable via `Model.WithFile`) and embedded tokenizer extraction (`File.TokenizerParams`, `File.LoadTokenizer`).
 - Reads half-precision FP16 scales using `compute/dtypes/float16`.
 
 ### 3.5. `models/transformer`

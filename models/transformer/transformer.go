@@ -108,7 +108,7 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			arch = mltransformer.ArchitectureGemma4
 		case "gemma2", "gemma":
 			arch = mltransformer.ArchitectureGemma
-		case "qwen3_5", "qwen3_5_text":
+		case "qwen3_5", "qwen3_5_text", "qwen35":
 			arch = mltransformer.ArchitectureQwen35
 		default:
 			arch = mltransformer.ArchitectureGemma3
@@ -134,7 +134,14 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			tm.WithQueryKeyScale(1.0)
 		}
 		if arch == mltransformer.ArchitectureQwen35 {
-			tm.WithRMSNormOffset(1.0)
+			if m.isGGUF {
+				// llama.cpp GGUF conversion bakes the +1.0 zero-centered RMSNorm offset directly into
+				// the norm weights and permutes Gated DeltaNet V-heads into tiled [repeat, numKHeads] order.
+				tm.WithRMSNormOffset(0.0).
+					WithLinearTiledKVHeads(true)
+			} else {
+				tm.WithRMSNormOffset(1.0)
+			}
 			// Qwen3_5Attention always fuses an output gate into q_proj.
 			tm.WithAttnOutputGate(true)
 			convKernelDim := m.Config.LinearConvKernelDim

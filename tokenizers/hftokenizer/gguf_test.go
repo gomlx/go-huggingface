@@ -133,3 +133,41 @@ func TestNewFromGGUF_MatchesMiniLMTokenizerJSON(t *testing.T) {
 		assert.Equal(t, refTok.Encode(s), ggufTok.Encode(s), "mismatch on %q", s)
 	}
 }
+
+func TestNewFromGGUF_Qwen35PreTokenizer(t *testing.T) {
+	// Qwen3.5 / Qwen2 pre-tokenizers split digits individually (\p{N}) and isolate trailing whitespace.
+	params := GGUFTokenizerParams{
+		Model: "gpt2",
+		Pre:   "qwen35",
+		Tokens: []string{
+			"0", "1", "2", "3", "9",
+			"a", "b", "ab", "Ġ", "Ġa", "Ġab",
+			"<|im_start|>", "<|im_end|>",
+		},
+		TokenTypes: []int32{
+			1, 1, 1, 1, 1,
+			1, 1, 1, 1, 1, 1,
+			3, 3,
+		},
+		Merges: []string{
+			"a b",
+			"Ġ a",
+			"Ġa b",
+		},
+		BosTokenID:     -1,
+		EosTokenID:     12,
+		UnknownTokenID: -1,
+		SepTokenID:     -1,
+		PadTokenID:     -1,
+		ClsTokenID:     -1,
+		MaskTokenID:    -1,
+	}
+
+	tok, err := NewFromGGUF(nil, params)
+	require.NoError(t, err)
+
+	// Digits must be tokenized individually ("123" -> "1", "2", "3"), and words merged (" ab" -> "Ġab").
+	ids := tok.Encode("<|im_start|>ab 123<|im_end|>")
+	assert.Equal(t, []int{11, 7, 8, 1, 2, 3, 12}, ids)
+	assert.Equal(t, "<|im_start|>ab 123<|im_end|>", tok.Decode(ids))
+}
