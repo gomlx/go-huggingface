@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"os"
 	"runtime/pprof"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute/dtypes"
+	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support"
 	"github.com/gomlx/compute/support/humanize"
 	"github.com/gomlx/go-huggingface/datasets"
@@ -21,26 +24,31 @@ import (
 	tapi "github.com/gomlx/go-huggingface/tokenizers/api"
 	_ "github.com/gomlx/gomlx/backends/default"
 	. "github.com/gomlx/gomlx/core/graph"
+	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/layers"
+	"github.com/gomlx/gomlx/ml/layers/attention"
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate"
+	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/sample"
 	"k8s.io/klog/v2"
 )
 
 var (
-	flagNum          = flag.Int("n", 1, "Number of examples to print from the dataset.")
-	flagExample      = flag.Int("ex", 1, "1-based example number to start from in the dataset.")
-	flagModel        = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
-	flagOllama       = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
-	flagOllamaHost   = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
-	flagPromptTokens = flag.Int("prompt_tokens", 1024, "Maximum number of tokens used for prompt+context.")
-	flagGenTokens    = flag.Int("gen_tokens", 128, "Maximum number of tokens to generate.")
-	flagDonateStore  = flag.Bool("donate_store", true, "Donate model weights to shared backend constants for pre-packing without duplicating memory.")
-	flagMMap         = flag.Bool("mmap", false, "Use memory-mapped file I/O (mmap) when loading safetensors weights. Disabling mmap avoids counting the file size toward MaxRSS.")
-	flagForceF32     = flag.Bool("force_f32", false, "Force Float32 weights and computation instead of native Float16/BFloat16.")
-	flagCPUProf      = flag.String("cpuprof", "", "If set, writes a CPU profile of the generation loop to this file.")
-	flagQuiet        = flag.Bool("quiet", false, "Only print the final summary averages, suppressing item-by-item output.")
+	flagNum           = flag.Int("n", 1, "Number of examples to print from the dataset.")
+	flagExample       = flag.Int("ex", 1, "1-based example number to start from in the dataset.")
+	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
+	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
+	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
+	flagPromptTokens  = flag.Int("prompt_tokens", 1024, "Maximum number of tokens used for prompt+context.")
+	flagGenTokens     = flag.Int("gen_tokens", 128, "Maximum number of tokens to generate.")
+	flagDonateStore   = flag.Bool("donate_store", true, "Donate model weights to shared backend constants for pre-packing without duplicating memory.")
+	flagMMap          = flag.Bool("mmap", false, "Use memory-mapped file I/O (mmap) when loading safetensors weights. Disabling mmap avoids counting the file size toward MaxRSS.")
+	flagForceF32      = flag.Bool("force_f32", false, "Force Float32 weights and computation instead of native Float16/BFloat16.")
+	flagCPUProf       = flag.String("cpuprof", "", "If set, writes a CPU profile of the generation loop to this file.")
+	flagQuiet         = flag.Bool("quiet", false, "Only print the final summary averages, suppressing item-by-item output.")
+	flagSave          = flag.String("save", "", "If set, writes generated sentences, timings, speeds, and flags to this JSON file indexed by example number.")
+	flagTeacherForced = flag.String("teacher_forced", "", "Path to a JSON file produced by -save; forces GoMLX generation to follow the saved responses for performance comparison while tracking exact matches.")
 )
 
 type chatTemplate struct {
@@ -87,14 +95,22 @@ func detectChatTemplate(tok tokenizers.Tokenizer) chatTemplate {
 }
 
 type generatorRunner struct {
-	backend    compute.Backend
-	store      *model.Store
-	tokenizer  tokenizers.Tokenizer
-	decoder    *generate.Generator
-	template   chatTemplate
-	prefixIDs  []int
-	suffixIDs  []int
-	stopTokens map[int]bool
+	backend           compute.Backend
+	store             *model.Store
+	hfModel           *transformer.Model
+	kvCacheConfig     *kvcache.KVCache
+	numKVHeads        int
+	headDim           int
+	dtype             dtypes.DType
+	tokenizer         tokenizers.Tokenizer
+	decoder           *generate.Generator
+	promptExec        *model.Exec
+	promptExecDynamic *model.Exec
+	genExec           *model.Exec
+	template          chatTemplate
+	prefixIDs         []int
+	suffixIDs         []int
+	stopTokens        map[int]bool
 }
 
 func newGeneratorRunner(modelRepo string, maxPromptTokens, maxGenTokens int) (*generatorRunner, error) {
@@ -192,18 +208,32 @@ func newGeneratorRunner(modelRepo string, maxPromptTokens, maxGenTokens int) (*g
 
 	fmt.Println()
 	return &generatorRunner{
-		backend:    backend,
-		store:      store,
-		tokenizer:  tokenizer,
-		decoder:    decoder,
-		template:   tmpl,
-		prefixIDs:  prefixIDs,
-		suffixIDs:  suffixIDs,
-		stopTokens: stopTokens,
+		backend:       backend,
+		store:         store,
+		hfModel:       hfModel,
+		kvCacheConfig: kvCacheConfig,
+		numKVHeads:    tm.NumKVHeads,
+		headDim:       tm.HeadDim,
+		dtype:         tm.DType,
+		tokenizer:     tokenizer,
+		decoder:       decoder,
+		template:      tmpl,
+		prefixIDs:     prefixIDs,
+		suffixIDs:     suffixIDs,
+		stopTokens:    stopTokens,
 	}, nil
 }
 
 func (r *generatorRunner) close() {
+	if r.promptExec != nil {
+		r.promptExec.Finalize()
+	}
+	if r.promptExecDynamic != nil {
+		r.promptExecDynamic.Finalize()
+	}
+	if r.genExec != nil {
+		r.genExec.Finalize()
+	}
 	if r.backend != nil {
 		r.backend.Finalize()
 	}
@@ -237,14 +267,103 @@ func (r *generatorRunner) encodePrompt(record dolly.Record, maxPromptTokens int)
 	return promptIDs
 }
 
+func encodeWithoutSpecialTokens(tok tokenizers.Tokenizer, text string) []int {
+	_ = tok.With(tapi.EncodeOptions{AddSpecialTokens: false})
+	ids := tok.Encode(text)
+	_ = tok.With(tapi.EncodeOptions{AddSpecialTokens: true})
+	return ids
+}
+
+type teacherRef struct {
+	tokenIDs   []int  // content token IDs to force step-by-step
+	expectStop bool   // if true, expect a stop/EOS token immediately after tokenIDs
+	rawText    string // untrimmed reference response text
+	text       string // trimmed reference response text
+	source     string // "Ollama" or "GoMLX"
+}
+
+func buildTeacherRef(tok tokenizers.Tokenizer, stopTokens map[int]bool, savedEx *savedExample, savedModelName, currentModelName string, maxGenTokens int) *teacherRef {
+	if !savedEx.hasReference() {
+		return nil
+	}
+
+	var (
+		rawText    string
+		text       string
+		doneReason string
+		source     string
+		tokenIDs   []int
+		expectStop bool
+	)
+
+	if savedEx.Ollama != nil {
+		source = "Ollama"
+		text = savedEx.Ollama.Text
+		rawText = savedEx.Ollama.RawResponse
+		if rawText == "" {
+			rawText = text
+		}
+		doneReason = savedEx.Ollama.DoneReason
+		tokenIDs = encodeWithoutSpecialTokens(tok, rawText)
+		expectStop = len(stopTokens) > 0 && (doneReason == "stop" || (doneReason == "" && (maxGenTokens <= 0 || len(tokenIDs) < maxGenTokens)))
+	} else {
+		source = "GoMLX"
+		text = savedEx.GoMLX.Text
+		rawText = savedEx.GoMLX.RawResponse
+		if rawText == "" {
+			rawText = text
+		}
+		doneReason = savedEx.GoMLX.DoneReason
+		if savedModelName != "" && savedModelName == currentModelName && len(savedEx.GoMLX.TokenIDs) > 0 {
+			ids := slices.Clone(savedEx.GoMLX.TokenIDs)
+			if stopTokens[ids[len(ids)-1]] {
+				tokenIDs = ids[:len(ids)-1]
+				expectStop = true
+			} else {
+				tokenIDs = ids
+				expectStop = false
+			}
+		} else {
+			tokenIDs = encodeWithoutSpecialTokens(tok, rawText)
+			expectStop = len(stopTokens) > 0 && (doneReason == "stop" || (doneReason == "" && (maxGenTokens <= 0 || len(tokenIDs) < maxGenTokens)))
+		}
+	}
+
+	if maxGenTokens > 0 && len(tokenIDs) >= maxGenTokens {
+		tokenIDs = tokenIDs[:maxGenTokens]
+		expectStop = false
+	}
+	if len(tokenIDs) == 0 && len(stopTokens) > 0 {
+		expectStop = true
+	}
+
+	return &teacherRef{
+		tokenIDs:   tokenIDs,
+		expectStop: expectStop,
+		rawText:    rawText,
+		text:       text,
+		source:     source,
+	}
+}
+
 type genResult struct {
-	text          string
-	promptTokens  int
-	genTokens     int
-	ttft          time.Duration
-	decodeTime    time.Duration
-	decodeCPUTime time.Duration
-	totalTime     time.Duration
+	text                 string
+	rawText              string
+	allGenIDs            []int
+	stoppedOnEOS         bool
+	promptTokens         int
+	genTokens            int
+	ttft                 time.Duration
+	decodeTime           time.Duration
+	decodeCPUTime        time.Duration
+	totalTime            time.Duration
+	teacherForced        bool
+	teacherExactMatch    bool
+	teacherMatchedTokens int
+	teacherTotalTokens   int
+	firstMismatchStep    int
+	firstMismatchGot     int
+	firstMismatchWant    int // -1 indicates a stop token was expected
 }
 
 func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenTokens int) (genResult, error) {
@@ -284,8 +403,13 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 		return genResult{}, err
 	}
 
+	rawText := r.tokenizer.Decode(displayIDs)
+	stoppedOnEOS := len(allGenIDs) > 0 && r.stopTokens[allGenIDs[len(allGenIDs)-1]]
 	return genResult{
-		text:          strings.TrimSpace(r.tokenizer.Decode(displayIDs)),
+		text:          strings.TrimSpace(rawText),
+		rawText:       rawText,
+		allGenIDs:     allGenIDs,
+		stoppedOnEOS:  stoppedOnEOS,
 		promptTokens:  len(promptIDs),
 		genTokens:     len(allGenIDs),
 		ttft:          ttft,
@@ -295,9 +419,374 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 	}, nil
 }
 
+func (r *generatorRunner) getPromptExec(useDynamic bool) (*model.Exec, error) {
+	if useDynamic && r.promptExecDynamic != nil {
+		return r.promptExecDynamic, nil
+	}
+	if !useDynamic && r.promptExec != nil {
+		return r.promptExec, nil
+	}
+
+	exec, err := model.NewExec(r.backend, r.store, func(scope *model.Scope, inputs []*Node) []*Node {
+		tokens := inputs[0]
+		cache := r.kvCacheConfig.DeserializeNodes(inputs[1:])
+		g := tokens.Graph()
+		positionNode := Const(g, int32(0))
+		logits, updatedCache := r.hfModel.Forward(scope, tokens, positionNode, nil, nil, cache)
+		serializedUpdatedCache, err := r.kvCacheConfig.SerializeNodes(updatedCache)
+		if err != nil {
+			panic(err)
+		}
+		var lastLogits *Node
+		if logits.Shape().Dimensions[1] == shapes.DynamicDim {
+			seqLen := DimensionSize(logits, 1)
+			lastIdx := SubScalar(seqLen, 1)
+			if logits.Shape().Dimensions[0] == 1 {
+				flat := DynamicReshape(logits, DimensionSpecFor(logits, 1), StaticDim(logits.Shape().Dimensions[2]))
+				lastLogits = ExpandDims(Gather(flat, lastIdx), 0)
+			} else {
+				transposed := Transpose(logits, 0, 1)
+				lastLogits = Gather(transposed, lastIdx)
+			}
+		} else {
+			lastLogits = Slice(logits, AxisRange(), AxisElem(-1), AxisRange())
+			lastLogits = Squeeze(lastLogits, 1)
+		}
+		nextToken := sample.SampleWithStrategy(scope, lastLogits, sample.StrategyGreedy, 0, 0, 0)
+		res := make([]*Node, 1+len(serializedUpdatedCache))
+		res[0] = nextToken
+		copy(res[1:], serializedUpdatedCache)
+		return res
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create prompt exec: %w", err)
+	}
+	if *flagDonateStore {
+		exec.DonateStore()
+	}
+	if useDynamic {
+		exec.WithDynamicAxes([]string{"", "seq_len"})
+		r.promptExecDynamic = exec
+		return r.promptExecDynamic, nil
+	}
+	r.promptExec = exec
+	return r.promptExec, nil
+}
+
+func (r *generatorRunner) getGenExec() (*model.Exec, error) {
+	if r.genExec != nil {
+		return r.genExec, nil
+	}
+	exec, err := model.NewExec(r.backend, r.store, func(scope *model.Scope, inputs []*Node) []*Node {
+		token := inputs[0]
+		positionNode := inputs[1]
+		cache := r.kvCacheConfig.DeserializeNodes(inputs[2:])
+		tokenReshaped := ExpandDims(token, -1)
+		logits, updatedCache := r.hfModel.Forward(scope, tokenReshaped, positionNode, nil, nil, cache)
+		serializedUpdatedCache, err := r.kvCacheConfig.SerializeNodes(updatedCache)
+		if err != nil {
+			panic(err)
+		}
+		lastLogits := Squeeze(logits, 1)
+		nextToken := sample.SampleWithStrategy(scope, lastLogits, sample.StrategyGreedy, 0, 0, 0)
+		res := make([]*Node, 1+len(serializedUpdatedCache))
+		res[0] = nextToken
+		copy(res[1:], serializedUpdatedCache)
+		return res
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create decode exec: %w", err)
+	}
+	if *flagDonateStore {
+		exec.DonateStore()
+	}
+	r.genExec = exec
+	return r.genExec, nil
+}
+
+func extractSingleToken(t *tensors.Tensor) (int, error) {
+	switch v := t.Value().(type) {
+	case []int32:
+		if len(v) == 0 {
+			return 0, fmt.Errorf("empty int32 token tensor")
+		}
+		return int(v[0]), nil
+	case int32:
+		return int(v), nil
+	case []int64:
+		if len(v) == 0 {
+			return 0, fmt.Errorf("empty int64 token tensor")
+		}
+		return int(v[0]), nil
+	case int64:
+		return int(v), nil
+	case []int:
+		if len(v) == 0 {
+			return 0, fmt.Errorf("empty int token tensor")
+		}
+		return v[0], nil
+	case int:
+		return v, nil
+	default:
+		return 0, fmt.Errorf("unsupported token tensor value type %T", v)
+	}
+}
+
+// generateTeacherForced runs KV-cached prefill + incremental decode using the same compiled
+// graphs as generate.Generator. When ref != nil, each decode step feeds the saved reference
+// token while checking whether GoMLX's own greedy prediction matches it. When ref == nil
+// (e.g. an example not covered by the saved file), it falls back to free-running generation
+// on the same compiled executors.
+func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTokens, maxGenTokens int, ref *teacherRef) (genResult, error) {
+	promptIDs := r.encodePrompt(record, maxPromptTokens)
+	promptLen := len(promptIDs)
+	maxTotalLen := maxPromptTokens + maxGenTokens
+
+	initSeqLen := promptLen
+	if maxTotalLen > initSeqLen && maxTotalLen <= 4096 {
+		initSeqLen = maxTotalLen
+	}
+
+	kvCacheTensors := r.kvCacheConfig.InitializeTensors(1, r.numKVHeads, r.headDim, r.dtype, initSeqLen)
+	defer func() {
+		for _, ct := range kvCacheTensors {
+			if ct != nil {
+				ct.FinalizeAll()
+			}
+		}
+	}()
+
+	kvSerialized, err := r.kvCacheConfig.SerializeTensors(kvCacheTensors)
+	if err != nil {
+		return genResult{}, err
+	}
+
+	minCacheCap := initSeqLen
+	for _, scopePath := range r.kvCacheConfig.OrderedScopes {
+		lt := r.kvCacheConfig.GetLayerType(scopePath)
+		if lt == attention.LinearLayer {
+			continue
+		}
+		if capLen := r.kvCacheConfig.CacheSeqLen(lt, initSeqLen); capLen < minCacheCap {
+			minCacheCap = capLen
+		}
+	}
+	useDynamicPrompt := r.backend.Capabilities().HasDynamicShapes() && promptLen <= minCacheCap
+
+	promptExec, err := r.getPromptExec(useDynamicPrompt)
+	if err != nil {
+		return genResult{}, err
+	}
+
+	promptInt32 := make([]int32, promptLen)
+	for i, id := range promptIDs {
+		promptInt32[i] = int32(id)
+	}
+	promptTensor := tensors.FromFlatDataAndDimensions(promptInt32, 1, promptLen)
+
+	promptInputs := make([]any, 1+len(kvSerialized))
+	promptInputs[0] = promptTensor
+	for i, ct := range kvSerialized {
+		donated, err := DonateTensorBuffer(ct, r.backend, 0)
+		if err != nil {
+			promptTensor.FinalizeAll()
+			return genResult{}, err
+		}
+		promptInputs[i+1] = donated
+	}
+	kvCacheTensors = nil // buffers donated into promptExec
+
+	start := time.Now()
+	outputs, err := promptExec.Call(promptInputs...)
+	promptTensor.FinalizeAll()
+	if err != nil {
+		return genResult{}, fmt.Errorf("prompt prefill failed: %w", err)
+	}
+
+	firstToken := outputs[0]
+	kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[1:])
+
+	predicted, err := extractSingleToken(firstToken)
+	firstToken.FinalizeAll()
+	if err != nil {
+		return genResult{}, err
+	}
+
+	ttft := time.Since(start)
+	decodeStart := time.Now()
+	decodeStartCPU := support.CPUTime()
+
+	totalSteps := maxGenTokens
+	if ref != nil {
+		totalSteps = len(ref.tokenIDs)
+		if ref.expectStop {
+			totalSteps++
+		}
+		if totalSteps == 0 {
+			totalSteps = 1
+		}
+	}
+
+	allGenIDs := make([]int, 0, totalSteps)
+	displayIDs := make([]int, 0, totalSteps)
+	allGenIDs = append(allGenIDs, predicted)
+	if !r.stopTokens[predicted] {
+		displayIDs = append(displayIDs, predicted)
+	}
+
+	matchedTokens := 0
+	firstMismatchStep := -1
+	firstMismatchGot := 0
+	firstMismatchWant := 0
+
+	checkTeacherStep := func(step, pred int) {
+		if ref == nil {
+			return
+		}
+		if step < len(ref.tokenIDs) {
+			want := ref.tokenIDs[step]
+			if pred == want {
+				matchedTokens++
+			} else if firstMismatchStep == -1 {
+				firstMismatchStep = step
+				firstMismatchGot = pred
+				firstMismatchWant = want
+			}
+		} else if ref.expectStop {
+			if r.stopTokens[pred] {
+				matchedTokens++
+			} else if firstMismatchStep == -1 {
+				firstMismatchStep = step
+				firstMismatchGot = pred
+				firstMismatchWant = -1
+			}
+		}
+	}
+
+	checkTeacherStep(0, predicted)
+
+	shouldContinue := true
+	if ref == nil && r.stopTokens[predicted] {
+		shouldContinue = false
+	}
+
+	if shouldContinue && totalSteps > 1 {
+		genExec, err := r.getGenExec()
+		if err != nil {
+			return genResult{}, err
+		}
+
+		for step := 1; step < totalSteps; step++ {
+			position := promptLen + step - 1
+
+			padded, err := r.kvCacheConfig.PadTensors(kvCacheTensors, position+1)
+			if err != nil {
+				return genResult{}, err
+			}
+			for path, oldT := range kvCacheTensors {
+				if newT, ok := padded[path]; ok && newT != oldT {
+					oldT.FinalizeAll()
+				}
+			}
+			kvCacheTensors = padded
+
+			kvSerialized, err = r.kvCacheConfig.SerializeTensors(kvCacheTensors)
+			if err != nil {
+				return genResult{}, err
+			}
+
+			var prevToken int
+			if ref != nil {
+				prevToken = ref.tokenIDs[step-1]
+			} else {
+				prevToken = predicted
+			}
+			prevTokenTensor := tensors.FromValue([]int32{int32(prevToken)})
+			positionTensor := tensors.FromValue(int32(position))
+
+			stepInputs := make([]any, 2+len(kvSerialized))
+			stepInputs[0] = prevTokenTensor
+			stepInputs[1] = positionTensor
+			for i, ct := range kvSerialized {
+				donated, err := DonateTensorBuffer(ct, r.backend, 0)
+				if err != nil {
+					prevTokenTensor.FinalizeAll()
+					positionTensor.FinalizeAll()
+					return genResult{}, err
+				}
+				stepInputs[i+2] = donated
+			}
+			kvCacheTensors = nil // buffers donated into genExec
+
+			outputs, err := genExec.Call(stepInputs...)
+			prevTokenTensor.FinalizeAll()
+			positionTensor.FinalizeAll()
+			if err != nil {
+				return genResult{}, fmt.Errorf("generation step %d (position %d) failed: %w", step, position, err)
+			}
+
+			nextToken := outputs[0]
+			kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[1:])
+
+			predicted, err = extractSingleToken(nextToken)
+			nextToken.FinalizeAll()
+			if err != nil {
+				return genResult{}, err
+			}
+
+			allGenIDs = append(allGenIDs, predicted)
+			if !r.stopTokens[predicted] {
+				displayIDs = append(displayIDs, predicted)
+			}
+
+			checkTeacherStep(step, predicted)
+
+			if ref == nil && r.stopTokens[predicted] {
+				break
+			}
+		}
+	}
+
+	endCPU := support.CPUTime()
+	totalTime := time.Since(start)
+	decodeTime := time.Since(decodeStart)
+	decodeCPUTime := endCPU - decodeStartCPU
+
+	rawText := r.tokenizer.Decode(displayIDs)
+	stoppedOnEOS := len(allGenIDs) > 0 && r.stopTokens[allGenIDs[len(allGenIDs)-1]]
+
+	res := genResult{
+		text:          strings.TrimSpace(rawText),
+		rawText:       rawText,
+		allGenIDs:     allGenIDs,
+		stoppedOnEOS:  stoppedOnEOS,
+		promptTokens:  promptLen,
+		genTokens:     len(allGenIDs),
+		ttft:          ttft,
+		decodeTime:    decodeTime,
+		decodeCPUTime: decodeCPUTime,
+		totalTime:     totalTime,
+	}
+	if ref != nil {
+		comparedTotal := len(ref.tokenIDs)
+		if ref.expectStop {
+			comparedTotal++
+		}
+		res.teacherForced = true
+		res.teacherMatchedTokens = matchedTokens
+		res.teacherTotalTokens = comparedTotal
+		res.teacherExactMatch = comparedTotal > 0 && matchedTokens == comparedTotal
+		res.firstMismatchStep = firstMismatchStep
+		res.firstMismatchGot = firstMismatchGot
+		res.firstMismatchWant = firstMismatchWant
+	}
+	return res, nil
+}
+
 type ollamaRunner struct {
-	client *ollamaclient.Client
-	model  string
+	client  *ollamaclient.Client
+	model   string
+	version string
 }
 
 func newOllamaRunner(baseURL, modelName string) (*ollamaRunner, error) {
@@ -308,8 +797,9 @@ func newOllamaRunner(baseURL, modelName string) (*ollamaRunner, error) {
 	}
 	fmt.Printf("- Ollama: %s (version %s), model %q\n", client.BaseURL(), ver, modelName)
 	return &ollamaRunner{
-		client: client,
-		model:  modelName,
+		client:  client,
+		model:   modelName,
+		version: ver,
 	}, nil
 }
 
@@ -343,9 +833,17 @@ func firstDiffByte(a, b string) int {
 	return -1
 }
 
+func durationFromSec(sec float64) time.Duration {
+	return time.Duration(sec * float64(time.Second))
+}
+
 func main() {
 	klog.InitFlags(nil)
 	flag.Parse()
+
+	if *flagExample < 1 {
+		klog.Fatalf("-ex must be >= 1, got %d", *flagExample)
+	}
 
 	if *flagModel != "" || *flagOllama != "" {
 		if *flagPromptTokens <= 0 {
@@ -354,6 +852,27 @@ func main() {
 		if *flagGenTokens <= 0 {
 			klog.Fatalf("-gen_tokens must be > 0, got %d", *flagGenTokens)
 		}
+	}
+
+	var teacherSaved *savedBenchmark
+	if *flagTeacherForced != "" {
+		var err error
+		teacherSaved, err = loadBenchmark(*flagTeacherForced)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "\n%v\n", err)
+			os.Exit(1)
+		}
+		if *flagModel == "" {
+			fmt.Fprintf(os.Stderr, "WARNING: -teacher_forced=%q has no effect without -model\n", *flagTeacherForced)
+		} else {
+			for _, warn := range validateTeacherForced(teacherSaved, *flagTeacherForced, *flagPromptTokens, *flagGenTokens, *flagExample, *flagNum) {
+				fmt.Fprintf(os.Stderr, "WARNING: %s\n", warn)
+			}
+		}
+	}
+
+	if *flagSave != "" && *flagModel == "" && *flagOllama == "" {
+		fmt.Fprintf(os.Stderr, "WARNING: -save=%q has no effect without -model or -ollama\n", *flagSave)
 	}
 
 	var runner *generatorRunner
@@ -380,8 +899,44 @@ func main() {
 		}
 	}
 
-	if *flagExample < 1 {
-		klog.Fatalf("-ex must be >= 1, got %d", *flagExample)
+	if teacherSaved != nil && runner != nil {
+		refDesc := ""
+		if teacherSaved.Flags.Ollama != "" {
+			refDesc = fmt.Sprintf("ollama=%q", teacherSaved.Flags.Ollama)
+		} else if teacherSaved.Flags.Model != "" {
+			refDesc = fmt.Sprintf("model=%q", teacherSaved.Flags.Model)
+		}
+		fmt.Printf("- Teacher-forced reference: %q (%d examples, %s, prompt_tokens=%d, gen_tokens=%d)\n\n",
+			*flagTeacherForced, len(teacherSaved.Examples), refDesc,
+			teacherSaved.Flags.PromptTokens, teacherSaved.Flags.GenTokens)
+	}
+
+	var savedOut *savedBenchmark
+	if *flagSave != "" && (runner != nil || ollama != nil) {
+		flags := savedFlags{
+			Num:           *flagNum,
+			Example:       *flagExample,
+			Model:         *flagModel,
+			Ollama:        *flagOllama,
+			PromptTokens:  *flagPromptTokens,
+			GenTokens:     *flagGenTokens,
+			DonateStore:   *flagDonateStore,
+			MMap:          *flagMMap,
+			ForceF32:      *flagForceF32,
+			TeacherForced: *flagTeacherForced,
+		}
+		if runner != nil {
+			flags.Backend = runner.backend.Description()
+		}
+		if ollama != nil {
+			flags.OllamaHost = ollama.client.BaseURL()
+			flags.OllamaVersion = ollama.version
+		}
+		savedOut = &savedBenchmark{
+			CreatedAt: time.Now().Format(time.RFC3339),
+			Flags:     flags,
+			Examples:  make(map[int]*savedExample),
+		}
 	}
 
 	ds := datasets.New(dolly.ID)
@@ -396,6 +951,19 @@ func main() {
 	var warmOllamaPromptTokens, warmOllamaGenTokens int
 	var warmOllamaPrefillTime, warmOllamaDecodeTime, warmOllamaWallTime time.Duration
 	var exactMatches int
+
+	// Teacher-forced tracking & saved baseline accumulation.
+	var teacherCompared, teacherExactMatches, teacherMatchedTokens, teacherTotalTokens int
+	var savedOllamaCount int
+	var firstSavedOllamaPrompt, firstSavedOllamaGen int
+	var firstSavedOllamaPrefill, firstSavedOllamaDecode, firstSavedOllamaWall time.Duration
+	var warmSavedOllamaPrompt, warmSavedOllamaGen int
+	var warmSavedOllamaPrefill, warmSavedOllamaDecode, warmSavedOllamaWall time.Duration
+	var savedGoMLXCount int
+	var firstSavedGoMLXPrompt, firstSavedGoMLXGen, firstSavedGoMLXDecodeToks int
+	var firstSavedGoMLXTTFT, firstSavedGoMLXDecode, firstSavedGoMLXTotal time.Duration
+	var warmSavedGoMLXPrompt, warmSavedGoMLXGen, warmSavedGoMLXDecodeToks int
+	var warmSavedGoMLXTTFT, warmSavedGoMLXDecode, warmSavedGoMLXTotal time.Duration
 
 	if *flagCPUProf != "" {
 		f, err := os.Create(*flagCPUProf)
@@ -430,11 +998,28 @@ func main() {
 			fmt.Printf("\nReference Response:\n%s\n", strings.TrimSpace(record.Response))
 		}
 
+		var savedExOut *savedExample
+		if savedOut != nil {
+			savedExOut = &savedExample{Category: record.Category}
+			savedOut.Examples[recordIdx] = savedExOut
+		}
+
 		var gomlxText string
 		if runner != nil {
-			res, err := runner.generate(record, *flagPromptTokens, *flagGenTokens)
+			var (
+				res     genResult
+				ref     *teacherRef
+				savedEx *savedExample
+			)
+			if teacherSaved != nil {
+				savedEx = teacherSaved.Examples[recordIdx]
+				ref = buildTeacherRef(runner.tokenizer, runner.stopTokens, savedEx, teacherSaved.Flags.Model, *flagModel, *flagGenTokens)
+				res, err = runner.generateTeacherForced(record, *flagPromptTokens, *flagGenTokens, ref)
+			} else {
+				res, err = runner.generate(record, *flagPromptTokens, *flagGenTokens)
+			}
 			if err != nil {
-				klog.Fatalf("Failed to generate with GoMLX for example #%d: %+v", count, err)
+				klog.Fatalf("Failed to generate with GoMLX for example #%d: %+v", recordIdx, err)
 			}
 			gomlxText = res.text
 			decodeToks := max(res.genTokens-1, 0)
@@ -456,21 +1041,103 @@ func main() {
 				warmTime += res.totalTime
 			}
 
-			if !*flagQuiet {
-				var prefillTPS, decodeTPS, cpuCores float64
-				var cpuPerTok time.Duration
-				if res.ttft.Seconds() > 0 {
-					prefillTPS = float64(res.promptTokens) / res.ttft.Seconds()
+			var prefillTPS, decodeTPS, cpuCores float64
+			var cpuPerTok time.Duration
+			if res.ttft.Seconds() > 0 {
+				prefillTPS = float64(res.promptTokens) / res.ttft.Seconds()
+			}
+			if decodeToks > 0 {
+				if res.decodeTime.Seconds() > 0 {
+					decodeTPS = float64(decodeToks) / res.decodeTime.Seconds()
+					cpuCores = res.decodeCPUTime.Seconds() / res.decodeTime.Seconds()
 				}
-				if decodeToks > 0 {
-					if res.decodeTime.Seconds() > 0 {
-						decodeTPS = float64(decodeToks) / res.decodeTime.Seconds()
-						cpuCores = res.decodeCPUTime.Seconds() / res.decodeTime.Seconds()
+				cpuPerTok = res.decodeCPUTime / time.Duration(decodeToks)
+			}
+
+			if res.teacherForced {
+				teacherCompared++
+				teacherMatchedTokens += res.teacherMatchedTokens
+				teacherTotalTokens += res.teacherTotalTokens
+				if res.teacherExactMatch {
+					teacherExactMatches++
+				}
+				if savedEx.Ollama != nil {
+					savedOllamaCount++
+					prefillDur := durationFromSec(savedEx.Ollama.PrefillDurationSec)
+					decodeDur := durationFromSec(savedEx.Ollama.DecodeDurationSec)
+					wallDur := durationFromSec(savedEx.Ollama.WallDurationSec)
+					if count == 1 {
+						firstSavedOllamaPrompt = savedEx.Ollama.PromptTokens
+						firstSavedOllamaGen = savedEx.Ollama.GenTokens
+						firstSavedOllamaPrefill = prefillDur
+						firstSavedOllamaDecode = decodeDur
+						firstSavedOllamaWall = wallDur
+					} else {
+						warmSavedOllamaPrompt += savedEx.Ollama.PromptTokens
+						warmSavedOllamaGen += savedEx.Ollama.GenTokens
+						warmSavedOllamaPrefill += prefillDur
+						warmSavedOllamaDecode += decodeDur
+						warmSavedOllamaWall += wallDur
 					}
-					cpuPerTok = res.decodeCPUTime / time.Duration(decodeToks)
+				} else if savedEx.GoMLX != nil {
+					savedGoMLXCount++
+					ttftDur := durationFromSec(savedEx.GoMLX.TTFTDurationSec)
+					decodeDur := durationFromSec(savedEx.GoMLX.DecodeDurationSec)
+					totalDur := durationFromSec(savedEx.GoMLX.TotalDurationSec)
+					sDecToks := max(savedEx.GoMLX.GenTokens-1, 0)
+					if count == 1 {
+						firstSavedGoMLXPrompt = savedEx.GoMLX.PromptTokens
+						firstSavedGoMLXGen = savedEx.GoMLX.GenTokens
+						firstSavedGoMLXDecodeToks = sDecToks
+						firstSavedGoMLXTTFT = ttftDur
+						firstSavedGoMLXDecode = decodeDur
+						firstSavedGoMLXTotal = totalDur
+					} else {
+						warmSavedGoMLXPrompt += savedEx.GoMLX.PromptTokens
+						warmSavedGoMLXGen += savedEx.GoMLX.GenTokens
+						warmSavedGoMLXDecodeToks += sDecToks
+						warmSavedGoMLXTTFT += ttftDur
+						warmSavedGoMLXDecode += decodeDur
+						warmSavedGoMLXTotal += totalDur
+					}
 				}
+			}
+
+			if savedExOut != nil {
+				doneReason := "length"
+				if res.stoppedOnEOS {
+					doneReason = "stop"
+				}
+				run := &savedGoMLXRun{
+					Text:              res.text,
+					TokenIDs:          res.allGenIDs,
+					DoneReason:        doneReason,
+					PromptTokens:      res.promptTokens,
+					GenTokens:         res.genTokens,
+					TTFTDurationSec:   res.ttft.Seconds(),
+					PrefillTokPerSec:  prefillTPS,
+					DecodeDurationSec: res.decodeTime.Seconds(),
+					DecodeCPUTimeSec:  res.decodeCPUTime.Seconds(),
+					DecodeTokPerSec:   decodeTPS,
+					TotalDurationSec:  res.totalTime.Seconds(),
+				}
+				if res.rawText != res.text {
+					run.RawResponse = res.rawText
+				}
+				if res.teacherForced {
+					exact := res.teacherExactMatch
+					run.TeacherMatchedToks = res.teacherMatchedTokens
+					run.TeacherTotalToks = res.teacherTotalTokens
+					run.TeacherExactMatch = &exact
+				}
+				savedExOut.GoMLX = run
+			}
+
+			if !*flagQuiet {
 				header := "Generated Response"
-				if ollama != nil {
+				if res.teacherForced {
+					header = "Generated Response (GoMLX, teacher-forced predictions)"
+				} else if ollama != nil {
 					header = "Generated Response (GoMLX)"
 				}
 				fmt.Printf("\n%s:\n%s\n", header, res.text)
@@ -481,6 +1148,37 @@ func main() {
 					humanize.Duration(cpuPerTok), cpuCores,
 					humanize.Duration(res.totalTime),
 					humanize.Bytes(support.MaxRSS()))
+
+				if res.teacherForced {
+					if res.teacherExactMatch {
+						fmt.Printf("\n[Teacher-forced (%s): EXACT MATCH (%d/%d tokens)]\n",
+							ref.source, res.teacherMatchedTokens, res.teacherTotalTokens)
+					} else {
+						pct := 0.0
+						if res.teacherTotalTokens > 0 {
+							pct = 100.0 * float64(res.teacherMatchedTokens) / float64(res.teacherTotalTokens)
+						}
+						formatTok := func(id int) string {
+							if id < 0 {
+								return "<STOP>"
+							}
+							return fmt.Sprintf("%q (id=%d)", runner.tokenizer.Decode([]int{id}), id)
+						}
+						fmt.Printf("\nSaved Reference (%s):\n%s\n", ref.source, ref.text)
+						fmt.Printf("\n[Teacher-forced (%s): DIFFERS — matched %d/%d tokens (%.1f%%), first diff at token %d (GoMLX=%s vs Ref=%s)]\n",
+							ref.source, res.teacherMatchedTokens, res.teacherTotalTokens, pct,
+							res.firstMismatchStep, formatTok(res.firstMismatchGot), formatTok(res.firstMismatchWant))
+					}
+					if savedEx.Ollama != nil && ollama == nil {
+						fmt.Printf("[Saved Ollama Stats: prompt=%d tok, gen=%d tok, prefill=%s (%.2f tok/s), decode=%s (%.2f tok/s), wall=%s]\n",
+							savedEx.Ollama.PromptTokens, savedEx.Ollama.GenTokens,
+							humanize.Duration(durationFromSec(savedEx.Ollama.PrefillDurationSec)), savedEx.Ollama.PrefillTokPerSec,
+							humanize.Duration(durationFromSec(savedEx.Ollama.DecodeDurationSec)), savedEx.Ollama.DecodeTokPerSec,
+							humanize.Duration(durationFromSec(savedEx.Ollama.WallDurationSec)))
+					}
+				} else if teacherSaved != nil {
+					fmt.Printf("\n[Teacher-forced: example #%d not in saved file, ran free-running]\n", recordIdx)
+				}
 			}
 		}
 
@@ -488,7 +1186,7 @@ func main() {
 		if ollama != nil {
 			ores, err := ollama.generate(record, *flagPromptTokens, *flagGenTokens)
 			if err != nil {
-				klog.Fatalf("Failed to generate with Ollama for example #%d: %+v", count, err)
+				klog.Fatalf("Failed to generate with Ollama for example #%d: %+v", recordIdx, err)
 			}
 			ollamaText = strings.TrimSpace(ores.Response)
 			if count == 1 {
@@ -505,6 +1203,25 @@ func main() {
 				warmOllamaWallTime += ores.WallDuration
 			}
 
+			if savedExOut != nil {
+				run := &savedOllamaRun{
+					Text:               ollamaText,
+					DoneReason:         ores.DoneReason,
+					PromptTokens:       ores.PromptEvalCount,
+					GenTokens:          ores.EvalCount,
+					PrefillDurationSec: ores.PromptEvalDuration.Seconds(),
+					PrefillTokPerSec:   ores.PrefillTokensPerSec(),
+					DecodeDurationSec:  ores.EvalDuration.Seconds(),
+					DecodeTokPerSec:    ores.DecodeTokensPerSec(),
+					WallDurationSec:    ores.WallDuration.Seconds(),
+					LoadDurationSec:    ores.LoadDuration.Seconds(),
+				}
+				if ores.Response != ollamaText {
+					run.RawResponse = ores.Response
+				}
+				savedExOut.Ollama = run
+			}
+
 			if !*flagQuiet {
 				header := "Generated Response"
 				if runner != nil {
@@ -519,7 +1236,7 @@ func main() {
 			}
 		}
 
-		if runner != nil && ollama != nil {
+		if runner != nil && ollama != nil && teacherSaved == nil {
 			if gomlxText == ollamaText {
 				exactMatches++
 				if !*flagQuiet {
@@ -542,32 +1259,66 @@ func main() {
 		sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime := warmTTFT, warmDecodeTime, warmDecodeCPUTime, warmTime
 		sumOllamaPromptTokens, sumOllamaGenTokens := warmOllamaPromptTokens, warmOllamaGenTokens
 		sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime := warmOllamaPrefillTime, warmOllamaDecodeTime, warmOllamaWallTime
+		sumSavedOllamaPrompt, sumSavedOllamaGen := warmSavedOllamaPrompt, warmSavedOllamaGen
+		sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall := warmSavedOllamaPrefill, warmSavedOllamaDecode, warmSavedOllamaWall
+		sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks := warmSavedGoMLXPrompt, warmSavedGoMLXGen, warmSavedGoMLXDecodeToks
+		sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal := warmSavedGoMLXTTFT, warmSavedGoMLXDecode, warmSavedGoMLXTotal
+		warmExamples := max(count-1, 0)
 		if count == 1 {
 			sumPromptTokens, sumGenTokens, sumDecodeTokens = firstPromptTokens, firstGenTokens, firstDecodeTokens
 			sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime = firstTTFT, firstDecodeTime, firstDecodeCPUTime, firstTime
 			sumOllamaPromptTokens, sumOllamaGenTokens = firstOllamaPromptTokens, firstOllamaGenTokens
 			sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime = firstOllamaPrefillTime, firstOllamaDecodeTime, firstOllamaWallTime
+			sumSavedOllamaPrompt, sumSavedOllamaGen = firstSavedOllamaPrompt, firstSavedOllamaGen
+			sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall = firstSavedOllamaPrefill, firstSavedOllamaDecode, firstSavedOllamaWall
+			sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks = firstSavedGoMLXPrompt, firstSavedGoMLXGen, firstSavedGoMLXDecodeToks
+			sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal = firstSavedGoMLXTTFT, firstSavedGoMLXDecode, firstSavedGoMLXTotal
+			warmExamples = 1
+		}
+
+		var summaryOut *savedSummary
+		if savedOut != nil {
+			summaryOut = &savedSummary{
+				ExamplesCount: count,
+				WarmExamples:  warmExamples,
+			}
+			savedOut.Summary = summaryOut
 		}
 
 		if count > 1 {
 			fmt.Printf("=== Summary (%d warm examples, skipping #1) ===\n", count-1)
-		} else if count == 1 && (*flagQuiet || (runner != nil && ollama != nil)) {
+		} else if count == 1 && (*flagQuiet || (runner != nil && (ollama != nil || teacherSaved != nil))) {
 			fmt.Printf("=== Summary (1 example) ===\n")
 		}
 		if runner != nil {
-			if count > 1 || (count == 1 && (ollama != nil || *flagQuiet)) {
-				var avgPrefillTPS, avgDecodeTPS, avgCPUCores float64
-				var avgCPUPerTok time.Duration
-				if sumTTFT.Seconds() > 0 {
-					avgPrefillTPS = float64(sumPromptTokens) / sumTTFT.Seconds()
+			var avgPrefillTPS, avgDecodeTPS, avgCPUCores float64
+			var avgCPUPerTok time.Duration
+			if sumTTFT.Seconds() > 0 {
+				avgPrefillTPS = float64(sumPromptTokens) / sumTTFT.Seconds()
+			}
+			if sumDecodeTokens > 0 {
+				if sumDecodeTime.Seconds() > 0 {
+					avgDecodeTPS = float64(sumDecodeTokens) / sumDecodeTime.Seconds()
+					avgCPUCores = sumDecodeCPUTime.Seconds() / sumDecodeTime.Seconds()
 				}
-				if sumDecodeTokens > 0 {
-					if sumDecodeTime.Seconds() > 0 {
-						avgDecodeTPS = float64(sumDecodeTokens) / sumDecodeTime.Seconds()
-						avgCPUCores = sumDecodeCPUTime.Seconds() / sumDecodeTime.Seconds()
-					}
-					avgCPUPerTok = sumDecodeCPUTime / time.Duration(sumDecodeTokens)
+				avgCPUPerTok = sumDecodeCPUTime / time.Duration(sumDecodeTokens)
+			}
+			maxRSS := support.MaxRSS()
+			if summaryOut != nil {
+				summaryOut.GoMLX = &savedGoMLXSummary{
+					PromptTokens:       sumPromptTokens,
+					GenTokens:          sumGenTokens,
+					DecodeTokens:       sumDecodeTokens,
+					PrefillDurationSec: sumTTFT.Seconds(),
+					PrefillTokPerSec:   avgPrefillTPS,
+					DecodeDurationSec:  sumDecodeTime.Seconds(),
+					DecodeCPUTimeSec:   sumDecodeCPUTime.Seconds(),
+					DecodeTokPerSec:    avgDecodeTPS,
+					TotalDurationSec:   sumTime.Seconds(),
+					MaxRSSBytes:        maxRSS,
 				}
+			}
+			if count > 1 || (count == 1 && (ollama != nil || teacherSaved != nil || *flagQuiet)) {
 				fmt.Printf("GoMLX  - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), Total: %s\n",
 					sumPromptTokens, sumGenTokens,
 					humanize.Duration(sumTTFT), avgPrefillTPS,
@@ -575,9 +1326,9 @@ func main() {
 					humanize.Duration(avgCPUPerTok), avgCPUCores,
 					humanize.Duration(sumTime))
 			}
-			fmt.Printf("GoMLX  - MaxRSS: %s\n", humanize.Bytes(support.MaxRSS()))
+			fmt.Printf("GoMLX  - MaxRSS: %s\n", humanize.Bytes(maxRSS))
 		}
-		if ollama != nil && (count > 1 || (count == 1 && (runner != nil || *flagQuiet))) {
+		if ollama != nil {
 			var avgPrefillTPS, avgDecodeTPS float64
 			if sumOllamaPrefillTime.Seconds() > 0 {
 				avgPrefillTPS = float64(sumOllamaPromptTokens) / sumOllamaPrefillTime.Seconds()
@@ -585,14 +1336,87 @@ func main() {
 			if sumOllamaDecodeTime.Seconds() > 0 {
 				avgDecodeTPS = float64(sumOllamaGenTokens) / sumOllamaDecodeTime.Seconds()
 			}
-			fmt.Printf("Ollama - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s), Wall: %s\n",
-				sumOllamaPromptTokens, sumOllamaGenTokens,
-				humanize.Duration(sumOllamaPrefillTime), avgPrefillTPS,
-				humanize.Duration(sumOllamaDecodeTime), avgDecodeTPS,
-				humanize.Duration(sumOllamaWallTime))
+			if summaryOut != nil {
+				summaryOut.Ollama = &savedOllamaSummary{
+					PromptTokens:       sumOllamaPromptTokens,
+					GenTokens:          sumOllamaGenTokens,
+					PrefillDurationSec: sumOllamaPrefillTime.Seconds(),
+					PrefillTokPerSec:   avgPrefillTPS,
+					DecodeDurationSec:  sumOllamaDecodeTime.Seconds(),
+					DecodeTokPerSec:    avgDecodeTPS,
+					WallDurationSec:    sumOllamaWallTime.Seconds(),
+				}
+			}
+			if count > 1 || (count == 1 && (runner != nil || *flagQuiet)) {
+				fmt.Printf("Ollama - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s), Wall: %s\n",
+					sumOllamaPromptTokens, sumOllamaGenTokens,
+					humanize.Duration(sumOllamaPrefillTime), avgPrefillTPS,
+					humanize.Duration(sumOllamaDecodeTime), avgDecodeTPS,
+					humanize.Duration(sumOllamaWallTime))
+			}
 		}
-		if runner != nil && ollama != nil {
+		if runner != nil && teacherSaved != nil && teacherCompared > 0 {
+			if ollama == nil && savedOllamaCount > 0 && sumSavedOllamaGen > 0 {
+				var avgPrefillTPS, avgDecodeTPS float64
+				if sumSavedOllamaPrefill.Seconds() > 0 {
+					avgPrefillTPS = float64(sumSavedOllamaPrompt) / sumSavedOllamaPrefill.Seconds()
+				}
+				if sumSavedOllamaDecode.Seconds() > 0 {
+					avgDecodeTPS = float64(sumSavedOllamaGen) / sumSavedOllamaDecode.Seconds()
+				}
+				fmt.Printf("Ollama (saved) - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s), Wall: %s\n",
+					sumSavedOllamaPrompt, sumSavedOllamaGen,
+					humanize.Duration(sumSavedOllamaPrefill), avgPrefillTPS,
+					humanize.Duration(sumSavedOllamaDecode), avgDecodeTPS,
+					humanize.Duration(sumSavedOllamaWall))
+			} else if savedGoMLXCount > 0 && sumSavedGoMLXGen > 0 {
+				var avgPrefillTPS, avgDecodeTPS float64
+				if sumSavedGoMLXTTFT.Seconds() > 0 {
+					avgPrefillTPS = float64(sumSavedGoMLXPrompt) / sumSavedGoMLXTTFT.Seconds()
+				}
+				if sumSavedGoMLXDecodeToks > 0 && sumSavedGoMLXDecode.Seconds() > 0 {
+					avgDecodeTPS = float64(sumSavedGoMLXDecodeToks) / sumSavedGoMLXDecode.Seconds()
+				}
+				fmt.Printf("GoMLX  (saved) - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s), Total: %s\n",
+					sumSavedGoMLXPrompt, sumSavedGoMLXGen,
+					humanize.Duration(sumSavedGoMLXTTFT), avgPrefillTPS,
+					humanize.Duration(sumSavedGoMLXDecode), avgDecodeTPS,
+					humanize.Duration(sumSavedGoMLXTotal))
+			}
+
+			tokPct := 0.0
+			if teacherTotalTokens > 0 {
+				tokPct = 100.0 * float64(teacherMatchedTokens) / float64(teacherTotalTokens)
+			}
+			extra := ""
+			if teacherCompared < count {
+				extra = fmt.Sprintf("; %d/%d examples not in saved file", count-teacherCompared, count)
+			}
+			fmt.Printf("Teacher-forced comparison: %d/%d exact matches (%d/%d tokens matched, %.2f%%%s)\n",
+				teacherExactMatches, teacherCompared, teacherMatchedTokens, teacherTotalTokens, tokPct, extra)
+
+			if summaryOut != nil {
+				em, cc, mt, tt := teacherExactMatches, teacherCompared, teacherMatchedTokens, teacherTotalTokens
+				summaryOut.ExactMatches = &em
+				summaryOut.ComparedCount = &cc
+				summaryOut.MatchedTokens = &mt
+				summaryOut.TotalTokens = &tt
+			}
+		} else if runner != nil && ollama != nil {
 			fmt.Printf("Comparison: %d/%d exact matches\n", exactMatches, count)
+			if summaryOut != nil {
+				em, cc := exactMatches, count
+				summaryOut.ExactMatches = &em
+				summaryOut.ComparedCount = &cc
+			}
+		}
+
+		if savedOut != nil {
+			if err := saveBenchmark(*flagSave, savedOut); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to save results to %q: %v\n", *flagSave, err)
+				os.Exit(1)
+			}
+			fmt.Printf("Saved results to %q\n", *flagSave)
 		}
 	}
 }

@@ -28,4 +28,10 @@ go run ./examples/dolly/browse -n=3 -ollama=gemma4:e2b-it-bf16
 
 # Run both and compare generated outputs side-by-side:
 go run ./examples/dolly/browse -n=3 -model=google/gemma-4-E2B-it -ollama=gemma4:e2b-it-bf16
+
+# Run Ollama once and save outputs, timings, speeds, and flags to a JSON file:
+go run ./examples/dolly/browse -n=50 -prompt_tokens=1024 -gen_tokens=512 -ollama=qwen3.5:4b --quiet -save=qwen3.5-4b-Q4_K_M
+
+# Benchmark a GoMLX backend with teacher forcing against the saved reference (exact same sequence length, tracking exact matches):
+GOMLX_BACKEND=cuda go run ./examples/dolly/browse -n=50 -prompt_tokens=1024 -gen_tokens=512 -model=Qwen/Qwen3.5-4B -teacher_forced=qwen3.5-4b-Q4_K_M --quiet
 ```

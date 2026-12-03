@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- 2026/12/03:
+  - `examples/dolly/browse`:
+    - Added `-save=<file>` flag to save generated responses, per-example timings/speeds (indexed by 1-based example number), warm summary stats, and CLI flags to a JSON file.
+    - Added `-teacher_forced=<saved_file>` flag to force GoMLX KV-cache generation to follow saved reference tokens for apples-to-apples performance benchmarking across backends while tracking exact sentence and token match counts, displaying saved baseline stats in the summary, and emitting warnings on `-prompt_tokens`/`-gen_tokens` mismatches or uncovered `-n`/`-ex` examples.
+
 - 2026/12/01:
   - `modeltests`, `docs/ModelTests.md`:
     - Added optional `-warmup` / `-warmup=N` flag to run `N` untimed warmup passes (default `1` when `-warmup` is passed without a value) before each timed inference execution (embeddings, prefill logits, teacher-forced KV generation, and time-series) and display a `Warmup` column alongside warmed-up `Infer` timings in the summary table for fair cross-backend comparisons (e.g., `xla:cuda` vs. `cuda`).
