@@ -3,6 +3,13 @@
 ## Unreleased
 
 - 2026/12/03:
+  - `models/transformer`, `tokenizers/hftokenizer`:
+    - Added full Qwen3.5 (`general.architecture = "qwen35"`) GGUF model support in `models/transformer`:
+      - Extracted `attention.key_length` (`HeadDim`), `rope.dimension_count` (partial RoPE `PartialRotaryFactor`), `full_attention_interval`, and `ssm.*` (`conv_kernel`, `state_size`, `group_count`, `time_step_rank`, `inner_size`) metadata in `applyGGUFMetadata`, and recognized `"qwen35"` in `CreateGoMLXModel` and `detectCausalMask`.
+      - Kept `blk.{N}.attn_qkv.{weight,bias}` fused as `linear_attn/in_proj_qkv` on Gated DeltaNet layers (instead of splitting 3-ways as BERT QKV), mapped `attn_gate`, `ssm_alpha`, `ssm_beta`, `ssm_out`, `ssm_conv1d`, `ssm_a`, `ssm_dt.bias`, and `ssm_norm`, reshaped 2D `ssm_conv1d.weight` (`[convDim, K]`) to `[convDim, 1, K]`, and converted llama.cpp's `ssm_a` (`-exp(A_log)`) back to `A_log` (`log(-ssm_a)`).
+      - Configured `RMSNormOffset(0.0)` (since llama.cpp bakes the `+1.0` zero-centered RMSNorm offset into GGUF norm weights) and `WithLinearTiledKVHeads(true)` (matching llama.cpp's tiled V-head layout without dequantizing weights) for GGUF Qwen3.5 models.
+    - Added `qwen35` and `qwen2` pre-tokenizer (`Split` + `ByteLevel(use_regex=false)` + `NFC` normalizer) handling in `hftokenizer.NewFromGGUF` for `tokenizer.ggml.pre`, matching HuggingFace `tokenizer.json` identically.
+    - Added unit tests (`TestGGUFQwen35EndToEnd`, `TestGGUFQwen35RealParity`, `TestNewFromGGUF_Qwen35PreTokenizer`).
   - `hub`, `models/gguf`, `models/transformer`, `cmd/hubinfo`, `examples/msmarco/benchmark_embed`:
     - Added inline `<owner>/<repo>[@<revision>][:<variant>]` repository spec parsing via `hub.ParseRepoSpec` and `hub.New` (e.g., `unsloth/Qwen3.5-4B-GGUF:Q4_K_M` or `unsloth/Qwen3.5-4B-GGUF@main:UD-Q4_K_XL`), exposing `Repo.Revision()`, `Repo.Variant()`, and `Repo.WithVariant(...)` while keeping `Repo.ID` and cache layout unchanged.
     - Added `gguf.SelectGGUFFileForVariant` (matching exact path, basename, parent directory, or delimited quantization tag while excluding `mmproj*` unless explicitly requested, with actionable errors on missing/ambiguous matches) and wired `gguf.Model.Load` and `transformer.LoadModel` to honor `repo.Variant()`.

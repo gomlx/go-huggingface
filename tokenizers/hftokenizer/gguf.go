@@ -174,9 +174,48 @@ func NewFromGGUF(config *api.Config, params GGUFTokenizerParams) (*Tokenizer, er
 		if params.AddSpacePrefix != nil {
 			addSpacePrefix = *params.AddSpacePrefix
 		}
-		tj.PreTokenizer = &PreTokenizer{
-			Type:           "ByteLevel",
-			AddPrefixSpace: addSpacePrefix,
+		useRegexFalse := false
+		preKind := strings.ToLower(strings.TrimSpace(params.Pre))
+		switch preKind {
+		case "qwen35":
+			tj.Normalizer = &Normalizer{Type: "NFC"}
+			tj.PreTokenizer = &PreTokenizer{
+				Type: "Sequence",
+				PreTokenizers: []PreTokenizer{
+					{
+						Type:     "Split",
+						Pattern:  &Pattern{Regex: `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`},
+						Behavior: "Isolated",
+					},
+					{
+						Type:           "ByteLevel",
+						AddPrefixSpace: addSpacePrefix,
+						UseRegex:       &useRegexFalse,
+					},
+				},
+			}
+		case "qwen2":
+			tj.Normalizer = &Normalizer{Type: "NFC"}
+			tj.PreTokenizer = &PreTokenizer{
+				Type: "Sequence",
+				PreTokenizers: []PreTokenizer{
+					{
+						Type:     "Split",
+						Pattern:  &Pattern{Regex: `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`},
+						Behavior: "Isolated",
+					},
+					{
+						Type:           "ByteLevel",
+						AddPrefixSpace: addSpacePrefix,
+						UseRegex:       &useRegexFalse,
+					},
+				},
+			}
+		default:
+			tj.PreTokenizer = &PreTokenizer{
+				Type:           "ByteLevel",
+				AddPrefixSpace: addSpacePrefix,
+			}
 		}
 		tj.Model = Model{
 			Type:         "BPE",

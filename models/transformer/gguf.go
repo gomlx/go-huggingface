@@ -2,6 +2,7 @@ package transformer
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 
@@ -152,6 +153,9 @@ func (m *Model) applyGGUFMetadata(f *gguf.File) {
 	if m.Config.NumKeyValueHeads == 0 {
 		m.Config.NumKeyValueHeads = getInt("attention.head_count_kv")
 	}
+	if m.Config.HeadDim == 0 {
+		m.Config.HeadDim = getInt("attention.key_length")
+	}
 	if m.Config.MaxPositionEmbeddings == 0 {
 		m.Config.MaxPositionEmbeddings = getInt("context_length")
 	}
@@ -163,6 +167,41 @@ func (m *Model) applyGGUFMetadata(f *gguf.File) {
 	}
 	if m.Config.RoPETheta == 0 {
 		m.Config.RoPETheta = getFloat("rope.freq_base")
+	}
+	if m.Config.FullAttentionInterval == 0 {
+		m.Config.FullAttentionInterval = getInt("full_attention_interval")
+	}
+	if m.Config.LinearConvKernelDim == 0 {
+		m.Config.LinearConvKernelDim = getInt("ssm.conv_kernel")
+	}
+	if m.Config.LinearKeyHeadDim == 0 {
+		m.Config.LinearKeyHeadDim = getInt("ssm.state_size")
+	}
+	if m.Config.LinearNumKeyHeads == 0 {
+		m.Config.LinearNumKeyHeads = getInt("ssm.group_count")
+	}
+	if m.Config.LinearNumValueHeads == 0 {
+		m.Config.LinearNumValueHeads = getInt("ssm.time_step_rank")
+	}
+	if m.Config.LinearValueHeadDim == 0 {
+		if innerSize := getInt("ssm.inner_size"); innerSize > 0 && m.Config.LinearNumValueHeads > 0 && innerSize%m.Config.LinearNumValueHeads == 0 {
+			m.Config.LinearValueHeadDim = innerSize / m.Config.LinearNumValueHeads
+		}
+	}
+	if len(m.Config.RoPEParameters) == 0 {
+		ropeDimCount := getInt("rope.dimension_count")
+		headDim := m.Config.HeadDim
+		if headDim == 0 && m.Config.NumAttentionHeads > 0 {
+			headDim = m.Config.HiddenSize / m.Config.NumAttentionHeads
+		}
+		if ropeDimCount > 0 && headDim > 0 && ropeDimCount < headDim {
+			m.Config.RoPEParameters = map[string]RoPEParams{
+				"default": {
+					RopeTheta:           m.Config.RoPETheta,
+					PartialRotaryFactor: float64(ropeDimCount) / float64(headDim),
+				},
+			}
+		}
 	}
 	if m.Config.VocabSize == 0 {
 		if kv, ok := f.GetKeyValue(gguf.KeyTokenizerTokens); ok {
@@ -282,10 +321,10 @@ func (m *Model) ggufDTypes() (modelDType, normDType dtypes.DType) {
 		}
 
 		isNorm := false
-		if _, isWeight, isQKV := parseGGUFFusedQKV(info.Name); isQKV {
+		if layerNum, isWeight, isQKV := parseGGUFFusedQKV(info.Name); isQKV && !ggufIsLinearAttnLayer(m.parsedGGUF, layerNum) {
 			_ = isWeight
 		} else {
-			_, varName, mapped := mapGGUFTensorName(info.Name, isBert)
+			_, varName, mapped := mapGGUFTensorName(info.Name, isBert, ggufIsLinearAttnTensor(m.parsedGGUF, info.Name))
 			if !mapped {
 				continue
 			}
@@ -389,15 +428,17 @@ func (m *Model) loadStoreGGUF(backend compute.Backend, store *model.Store, filte
 	}
 
 	for _, info := range m.parsedGGUF.TensorInfos {
-		// Handle fused QKV tensors (e.g. blk.{N}.attn_qkv.{weight,bias} in some BERT GGUF exports).
-		if layerNum, isWeight, isQKV := parseGGUFFusedQKV(info.Name); isQKV {
+		// Handle fused QKV tensors for standard attention layers (e.g. BERT GGUF exports).
+		// On linear-attention / Gated DeltaNet layers (e.g. Qwen3.5), blk.{N}.attn_qkv.weight is
+		// linear_attn/in_proj_qkv and must stay fused.
+		if layerNum, isWeight, isQKV := parseGGUFFusedQKV(info.Name); isQKV && !ggufIsLinearAttnLayer(m.parsedGGUF, layerNum) {
 			if err := loadSplitGGUFQKV(reader, backend, info, layerNum, isBert, isWeight, targetModelDType == dtypes.Float32, storeLoadedVar); err != nil {
 				return err
 			}
 			continue
 		}
 
-		scopePath, varName, ok := mapGGUFTensorName(info.Name, isBert)
+		scopePath, varName, ok := mapGGUFTensorName(info.Name, isBert, ggufIsLinearAttnTensor(m.parsedGGUF, info.Name))
 		if !ok {
 			klog.V(1).Infof("Skipping unmapped GGUF tensor %q in %s", info.Name, filepath.Base(m.ggufFile))
 			continue
@@ -422,8 +463,7 @@ func (m *Model) loadStoreGGUF(backend compute.Backend, store *model.Store, filte
 		}
 
 		// Native float/int tensor (or non-2D / fallback quantized tensor): load on host first so
-		// Float32 promotion can be applied when target dtype requires Float32 (quantized models,
-		// mixed norm dtypes, Float64 tensors, or ForceFloat32).
+		// Float32 promotion and format conversions can be applied before transferring to device.
 		hostTensor, err := reader.ReadTensor(nil, info.Name)
 		if err != nil {
 			return errors.WithMessagef(err, "failed loading GGUF tensor %q from %q", info.Name, m.ggufFile)
@@ -431,14 +471,36 @@ func (m *Model) loadStoreGGUF(backend compute.Backend, store *model.Store, filte
 		isNorm := varName == "gain" || varName == "offset" || varName == "scale"
 		needFloat32 := targetModelDType == dtypes.Float32 ||
 			hostTensor.DType() == dtypes.Float64 ||
-			(isNorm && targetNormDType == dtypes.Float32)
+			(isNorm && targetNormDType == dtypes.Float32) ||
+			varName == "A_log"
 		tensorToLoad := hostTensor
 		if needFloat32 {
-			tensorToLoad, err = ensureFloat32HostTensor(hostTensor)
+			converted, err := ensureFloat32HostTensor(tensorToLoad)
 			if err != nil {
-				hostTensor.FinalizeAll()
+				tensorToLoad.FinalizeAll()
 				return errors.WithMessagef(err, "failed converting GGUF tensor %q to Float32", info.Name)
 			}
+			tensorToLoad = converted
+		}
+		// GGUF stores Gated DeltaNet conv1d weight as 2D [K, convDim] -> [convDim, K];
+		// GoMLX linear.GatedDeltaNet expects [convDim, 1, K] (matching HuggingFace Conv1d).
+		if varName == "conv1d_weight" && tensorToLoad.Rank() == 2 {
+			dims := tensorToLoad.Shape().Dimensions
+			reshaped, err := reshapeHostTensor(tensorToLoad, dims[0], 1, dims[1])
+			tensorToLoad.FinalizeAll()
+			if err != nil {
+				return errors.WithMessagef(err, "failed reshaping GGUF conv1d tensor %q", info.Name)
+			}
+			tensorToLoad = reshaped
+		}
+		// llama.cpp stores ssm_a = -exp(A_log); convert back to A_log = log(-ssm_a).
+		if varName == "A_log" {
+			converted, err := ggufSSMAToALog(tensorToLoad)
+			tensorToLoad.FinalizeAll()
+			if err != nil {
+				return errors.WithMessagef(err, "failed converting GGUF ssm_a tensor %q to A_log", info.Name)
+			}
+			tensorToLoad = converted
 		}
 		if backend != nil {
 			if err := tensorToLoad.ToDevice(backend, 0); err != nil {
@@ -484,8 +546,32 @@ func (m *Model) isBertModel() bool {
 	return len(m.Config.Architectures) > 0 && m.Config.Architectures[0] == "BertModel"
 }
 
+// ggufIsLinearAttnLayer reports whether block layerNum in GGUF file f is a linear-attention /
+// Gated DeltaNet layer (identified by the presence of ssm_out.weight or ssm_conv1d.weight).
+func ggufIsLinearAttnLayer(f *gguf.File, layerNum int) bool {
+	if f == nil {
+		return false
+	}
+	if _, ok := f.GetTensorInfo(fmt.Sprintf("blk.%d.ssm_out.weight", layerNum)); ok {
+		return true
+	}
+	if _, ok := f.GetTensorInfo(fmt.Sprintf("blk.%d.ssm_conv1d.weight", layerNum)); ok {
+		return true
+	}
+	return false
+}
+
+func ggufIsLinearAttnTensor(f *gguf.File, ggufName string) bool {
+	var layerNum int
+	var rest string
+	if n, err := fmt.Sscanf(ggufName, "blk.%d.%s", &layerNum, &rest); n == 2 && err == nil {
+		return ggufIsLinearAttnLayer(f, layerNum)
+	}
+	return false
+}
+
 // mapGGUFTensorName maps GGUF canonical tensor names to GoMLX Scope paths and variable names.
-func mapGGUFTensorName(ggufName string, isBert bool) (scopePath []string, varName string, ok bool) {
+func mapGGUFTensorName(ggufName string, isBert, isLinearAttn bool) (scopePath []string, varName string, ok bool) {
 	switch ggufName {
 	case "token_embd.weight":
 		return []string{"token_embed"}, "embeddings", true
@@ -585,6 +671,38 @@ func mapGGUFTensorName(ggufName string, isBert bool) (scopePath []string, varNam
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "query", "rms_norm"}, "scale", true
 		case "attn_k_norm.weight":
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "key", "rms_norm"}, "scale", true
+		case "attn_qkv.weight":
+			if isLinearAttn {
+				return []string{layerScope, "linear_attn", "in_proj_qkv", "dense"}, "weights", true
+			}
+		case "attn_qkv.bias":
+			if isLinearAttn {
+				return []string{layerScope, "linear_attn", "in_proj_qkv", "dense"}, "biases", true
+			}
+		case "attn_gate.weight":
+			return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "weights", true
+		case "attn_gate.bias":
+			return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "biases", true
+		case "ssm_alpha.weight":
+			return []string{layerScope, "linear_attn", "in_proj_a", "dense"}, "weights", true
+		case "ssm_alpha.bias":
+			return []string{layerScope, "linear_attn", "in_proj_a", "dense"}, "biases", true
+		case "ssm_beta.weight":
+			return []string{layerScope, "linear_attn", "in_proj_b", "dense"}, "weights", true
+		case "ssm_beta.bias":
+			return []string{layerScope, "linear_attn", "in_proj_b", "dense"}, "biases", true
+		case "ssm_out.weight":
+			return []string{layerScope, "linear_attn", "out_proj", "dense"}, "weights", true
+		case "ssm_out.bias":
+			return []string{layerScope, "linear_attn", "out_proj", "dense"}, "biases", true
+		case "ssm_conv1d.weight":
+			return []string{layerScope, "linear_attn"}, "conv1d_weight", true
+		case "ssm_a":
+			return []string{layerScope, "linear_attn"}, "A_log", true
+		case "ssm_dt.bias":
+			return []string{layerScope, "linear_attn"}, "dt_bias", true
+		case "ssm_norm.weight":
+			return []string{layerScope, "linear_attn", "norm"}, "weight", true
 		case "ffn_gate.weight":
 			return []string{layerScope, "mlp", "gate_proj", "dense"}, "weights", true
 		case "ffn_gate.bias":
@@ -816,5 +934,64 @@ func ensureFloat32HostTensor(t *tensors.Tensor) (*tensors.Tensor, error) {
 	}
 
 	t.FinalizeAll()
+	return out, nil
+}
+
+// reshapeHostTensor creates a new host tensor with the same underlying bytes and newDims.
+func reshapeHostTensor(t *tensors.Tensor, newDims ...int) (*tensors.Tensor, error) {
+	newShape := shapes.Make(t.DType(), newDims...)
+	if newShape.Size() != t.Shape().Size() {
+		return nil, errors.Errorf("cannot reshape tensor from %s to %s", t.Shape(), newShape)
+	}
+	out := tensors.FromShape(newShape)
+	var copyErr error
+	if err := t.ConstBytes(func(src []byte) {
+		copyErr = out.MutableBytes(func(dst []byte) {
+			copy(dst, src)
+		})
+	}); err != nil {
+		out.FinalizeAll()
+		return nil, err
+	}
+	if copyErr != nil {
+		out.FinalizeAll()
+		return nil, copyErr
+	}
+	return out, nil
+}
+
+// ggufSSMAToALog converts llama.cpp's ssm_a tensor (which stores -exp(A_log)) back into
+// HuggingFace / GoMLX's A_log parameter so that -exp(A_log) matches ssm_a.
+func ggufSSMAToALog(t *tensors.Tensor) (*tensors.Tensor, error) {
+	if t.DType() != dtypes.Float32 {
+		return nil, errors.Errorf("expected Float32 ssm_a tensor, got %s", t.DType())
+	}
+	out := tensors.FromShape(t.Shape())
+	var convErr error
+	if err := t.ConstFlatData(func(srcAny any) {
+		src := srcAny.([]float32)
+		var valErr error
+		if err := out.MutableFlatData(func(dstAny any) {
+			dst := dstAny.([]float32)
+			for i, v := range src {
+				if v >= 0 {
+					valErr = errors.Errorf("expected negative ssm_a value at index %d, got %g", i, v)
+					return
+				}
+				dst[i] = float32(math.Log(float64(-v)))
+			}
+		}); err != nil {
+			convErr = err
+		} else if valErr != nil {
+			convErr = valErr
+		}
+	}); err != nil {
+		out.FinalizeAll()
+		return nil, err
+	}
+	if convErr != nil {
+		out.FinalizeAll()
+		return nil, convErr
+	}
 	return out, nil
 }

@@ -270,7 +270,7 @@ func (m *Model) detectCausalMask() bool {
 	// 3. Known decoder types:
 	switch modelType {
 	case "gemma", "gemma2", "gemma3", "gemma3_text", "gemma4", "gemma4_text",
-		"llama", "mistral", "qwen", "qwen2", "qwen3", "qwen3_5", "qwen3_5_text",
+		"llama", "mistral", "qwen", "qwen2", "qwen3", "qwen3_5", "qwen3_5_text", "qwen35",
 		"gpt2", "gpt_neox", "opt", "phi", "phi3", "starcoder", "starcoder2", "falcon", "deepseek":
 		return true
 	}
