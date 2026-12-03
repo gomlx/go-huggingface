@@ -22,6 +22,10 @@ See examples:
   a small library that provides easy access to this specific dataset, and serves as an example of how to access others.
   It includes [benchmark_embed](https://github.com/gomlx/go-huggingface/tree/main/examples/msmarco/benchmark_embed/),
   a command-line benchmark of sentence embeddings, that also serves as an example of how to use the library.
+* [Databricks Dolly 15k dataset](https://github.com/gomlx/go-huggingface/tree/main/examples/dolly):
+  a small library with a pre-generated Go struct schema for the instruction-following dataset.
+  It includes [benchmark_generate](https://github.com/gomlx/go-huggingface/tree/main/examples/dolly/benchmark_generate/),
+  a command-line benchmark and example for text generation (supporting GoMLX models, Ollama, and teacher-forced comparisons).
 * [Tencent's KaLM-Embedding-Gemma3-12B-2511 Sentence Encoder](https://github.com/gomlx/go-huggingface/tree/main/examples/kalmgemma3): 
   a small library that makes it trivial to use this model and serves as an example of how to use others.
 * [BAAI (Beijing Academy of Artificial Intelligence) BGE Small Sentence Embedder (English) v1.5](https://github.com/gomlx/go-huggingface/tree/main/examples/BAAI-bge-small-en-v1.5): a small and very performant sentence embedder (BERT-based).

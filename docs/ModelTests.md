@@ -446,7 +446,7 @@ go test -v -p=1 ./modeltests -modeltests \
 3. **Phase 3 — Populate Initial Model Roster (Done)**:
    - Generated specs & golden `.f32` files for `baai-bge-small-en-v1.5`, `sentence-transformers-all-minilm-l6-v2`, `bge-base-en-v1.5-gguf`, `minilm-l6-v2-gguf` (all 13 quantizations), `kalm-gemma3-12b`, `qwen3.5-4b`, `gemma4-e4b`, and `timestral` (28M & 123M).
 4. **Phase 4 — Clean Up Redundant Example Tests (Done)**:
-   - Removed redundant parity tests and golden `.txt`/`.f32` test files from `examples/BAAI-bge-small-en-v1.5`, `examples/minilm-l6-v2-gguf`, `examples/kalmgemma3`, and `examples/timestral` while preserving helper packages and runnable demos (`gemma4-e4bit/demo`, `dolly/browse`, `msmarco/benchmark_embed`, `timestral/main.go`).
+   - Removed redundant parity tests and golden `.txt`/`.f32` test files from `examples/BAAI-bge-small-en-v1.5`, `examples/minilm-l6-v2-gguf`, `examples/kalmgemma3`, and `examples/timestral` while preserving helper packages and runnable demos (`gemma4-e4bit/demo`, `dolly/benchmark_generate`, `msmarco/benchmark_embed`, `timestral/main.go`).
    - Removed superseded `internal/testing/` and legacy `internal/py/{embed_sentence,tokenize_bge}.py`.
 5. **Phase 5 — Parallel `onnx-gomlx/modeltests/` (Next)**:
    - Create a matching `modeltests/` suite inside `onnx-gomlx` (using the same `-modeltests`, `-backends`, `spec.json`, and `.f32` conventions), starting with `KnightsAnalytics/all-MiniLM-L6-v2` and other ONNX models.

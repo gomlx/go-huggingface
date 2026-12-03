@@ -40,7 +40,7 @@ go-huggingface/
 │   └── ModelTests.md            # Architecture & developer guide for full model tests (modeltests/)
 ├── examples/
 │   ├── BAAI-bge-small-en-v1.5/  # BGE Small repo constants & README
-│   ├── dolly/                   # Dolly dataset browser demo
+│   ├── dolly/                   # Dolly dataset schema & generation benchmark (`benchmark_generate`)
 │   ├── gemma4-e4bit/            # Gemma 4 E4B interactive generation demo
 │   ├── kalmgemma3/              # KaLM-Gemma3 12B repo helpers & task prompts
 │   ├── minilm-l6-v2-gguf/       # GGUF MiniLM repo constants

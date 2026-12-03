@@ -3,6 +3,8 @@
 ## Unreleased
 
 - 2026/12/03:
+  - `examples/dolly/benchmark_generate`:
+    - Renamed `examples/dolly/browse` to `examples/dolly/benchmark_generate` and updated documentation references.
   - `examples/msmarco/benchmark_embed`:
     - Disabled printing the metrics table for the warmup run (printing only duration and unique shape count instead), since warmup skips duplicate shapes and its counts/speeds are not comparable to the benchmark run.
   - `models/transformer`, `tokenizers/hftokenizer`:
