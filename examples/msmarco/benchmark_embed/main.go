@@ -54,6 +54,8 @@ var (
 		"Use tanh-approximate GELU (matches GoMLX default and llama.cpp ggml_gelu); set false for exact erf GELU.")
 	flagForceFloat32 = flag.Bool("force_f32", false,
 		"Force Float32 weights and computation even when the model provides native Float16/BFloat16 weights.")
+	flagMMap = flag.Bool("mmap", false,
+		"Use memory-mapped file I/O (mmap) when loading safetensors weights. Disabling mmap avoids counting the file size toward MaxRSS.")
 	flagLimit        = flag.Int("limit", -1, "Limit the number of queries indexed. Set <= 0 to use all.")
 	flagMSMarcoSplit = flag.String("msmarco_split", msmarco.TrainSplit, "Split to read from MS MARCO dataset (e.g. 'train', 'validation', 'test')")
 	flagBucketBudget = flag.Int("bucket", 8*1024,
@@ -96,8 +98,8 @@ func main() {
 		klog.Fatalf("Failed to parse -set settings: %+v", err)
 	}
 
-	fmt.Printf("- Model %q, bucket %d, parallel embedders %d, dynamic shapes %t, warmup %t, shapes %t, force_f32 %t\n",
-		*flagModel, *flagBucketBudget, *flagParallelEmbedders, *flagDynamic, *flagWarmup, *flagShapes, *flagForceFloat32)
+	fmt.Printf("- Model %q, bucket %d, parallel embedders %d, dynamic shapes %t, warmup %t, shapes %t, force_f32 %t, mmap %t\n",
+		*flagModel, *flagBucketBudget, *flagParallelEmbedders, *flagDynamic, *flagWarmup, *flagShapes, *flagForceFloat32, *flagMMap)
 	if len(paramsSet) > 0 {
 		fmt.Printf("- Modified settings:\n%s\n", commandline.SprintModifiedSettings(store, paramsSet))
 	}
@@ -133,6 +135,7 @@ func main() {
 		}
 		m.WithApproximateGelu(*flagApproxGelu)
 		m.WithForceFloat32(*flagForceFloat32)
+		m.WithMMap(*flagMMap)
 		return m, nil
 	})
 	if hfModel.IsGGUF() {
