@@ -3,6 +3,10 @@
 ## Unreleased
 
 - 2026/12/03:
+  - `modeltests`, `docs/ModelTests.md`, `README.md`:
+    - Extended `modeltests/internal/generators/yzma` with `-task=generate` (using `llama.Decode` + `llama.GetLogitsIth`, clearing SSM/KV memory between prompts, and filtering special tokens against GGUF header metadata) to generate golden reference specs for GGUF generative LLMs.
+    - Added `qwen3.5-4b-gguf` (`unsloth/Qwen3.5-4B-GGUF`, `Q4_0` variant) to `modeltests/testdata/qwen3.5-4b-gguf/spec.json` and `docs/ModelTests.md`.
+    - Updated `README.md` Overview section: replaced per-model example links with a **Models Known to Work** list and added a **How To Specify A Model** sub-section documenting `<owner>/<repo>[@<revision>][:<variant>]`.
   - `examples/dolly/benchmark_generate`:
     - Renamed `examples/dolly/browse` to `examples/dolly/benchmark_generate` and updated documentation references.
   - `examples/msmarco/benchmark_embed`:
