@@ -79,6 +79,12 @@ func main() {
 	})
 
 	metaTable.Row("Model ID", repo.ID)
+	if rev := repo.Revision(); rev != "" && rev != "main" {
+		metaTable.Row("Revision", rev)
+	}
+	if variant := repo.Variant(); variant != "" {
+		metaTable.Row("Variant", variant)
+	}
 	metaTable.Row("Tags", strings.Join(info.Tags, ", "))
 	metaTable.Row("Downloads / Likes", fmt.Sprintf("%s / %s", humanize.Count(info.Downloads), humanize.Count(info.Likes)))
 	metaTable.Row("Latest Update", info.LastModified.Local().Format(time.RFC1123))

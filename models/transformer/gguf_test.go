@@ -562,3 +562,25 @@ func TestGGUFHalfPrecisionEndToEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestGGUFTransformerRepoVariant(t *testing.T) {
+	repoDir := t.TempDir()
+	q4kmPath := filepath.Join(repoDir, "tiny-bert-Q4_K_M.gguf")
+	f16Path := filepath.Join(repoDir, "tiny-bert-f16.gguf")
+	writeSyntheticBertGGUF(t, q4kmPath)
+	writeSyntheticBertGGUF(t, f16Path)
+
+	// Selecting via hub.Repo.WithVariant picks the matching GGUF file instead of Q4_K_M default.
+	repo := hub.NewLocal(repoDir).WithVariant("f16")
+	hfModel, err := transformer.LoadModel(repo)
+	require.NoError(t, err)
+	assert.True(t, hfModel.IsGGUF())
+	assert.Equal(t, "tiny-bert-f16.gguf", hfModel.GGUFFile())
+
+	// Unknown variant fails with a helpful error listing available files.
+	badRepo := hub.NewLocal(repoDir).WithVariant("Q8_0")
+	_, err = transformer.LoadModel(badRepo)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tiny-bert-Q4_K_M.gguf")
+	assert.Contains(t, err.Error(), "tiny-bert-f16.gguf")
+}

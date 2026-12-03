@@ -28,6 +28,12 @@ type Repo struct {
 	// revision to download, usually set to "main", but it can use a commit-hash version.
 	revision string
 
+	// variant optionally identifies a specific sub-version or file within the repository
+	// (e.g. a GGUF quantization tag like "Q4_K_M" or filename parsed from "owner/repo:variant").
+	// hub itself does not filter files by variant; higher-level packages (such as models/gguf)
+	// read Variant() to select the matching artifact.
+	variant string
+
 	// authToken is the HuggingFace authentication token to be used when downloading the files.
 	authToken string
 
@@ -65,6 +71,31 @@ type Repo struct {
 	progressWriter io.Writer
 }
 
+// ParseRepoSpec parses a HuggingFace repository specification of the form:
+//
+//	<repoID>[@<revision>][:<variant>]
+//
+// For example:
+//   - "Qwen/Qwen3.5-4B" -> ("Qwen/Qwen3.5-4B", "", "")
+//   - "unsloth/Qwen3.5-4B-GGUF:Q4_K_M" -> ("unsloth/Qwen3.5-4B-GGUF", "", "Q4_K_M")
+//   - "unsloth/Qwen3.5-4B-GGUF@main:UD-Q4_K_XL" -> ("unsloth/Qwen3.5-4B-GGUF", "main", "UD-Q4_K_XL")
+//   - "Qwen/Qwen3.5-4B@a1b2c3d" -> ("Qwen/Qwen3.5-4B", "a1b2c3d", "")
+//
+// Because HuggingFace repository IDs only contain [A-Za-z0-9._-/], neither '@' nor ':' can
+// collide with a valid repo ID.
+func ParseRepoSpec(spec string) (repoID, revision, variant string) {
+	left, v, hasColon := strings.Cut(spec, ":")
+	if hasColon {
+		variant = v
+	}
+	id, rev, hasAt := strings.Cut(left, "@")
+	repoID = id
+	if hasAt {
+		revision = rev
+	}
+	return repoID, revision, variant
+}
+
 // New creates a reference to a HuggingFace model given its id.
 //
 // It uses the default cache directory in ${XDG_CACHE_HOME} (if set) or `~/.cache`, in a format that is
@@ -77,13 +108,20 @@ type Repo struct {
 // if the revision has been updated, the cache is busted if there is a new release, and model files are
 // re-downloaded as requested.
 //
-// The id typically include owner/model. E.g.: "google/gemma-2-2b-it"
+// The id typically includes owner/model (e.g. "google/gemma-2-2b-it"), and may optionally specify a
+// git revision and/or variant using the form "<owner>/<model>[@<revision>][:<variant>]"
+// (e.g. "unsloth/Qwen3.5-4B-GGUF:Q4_K_M" or "unsloth/Qwen3.5-4B-GGUF@main:UD-Q4_K_XL").
+// See [ParseRepoSpec], [Repo.WithRevision], and [Repo.WithVariant].
 //
 // It defaults to being a RepoTypeModel repository. But you can change it with Repo.WithType.
 //
 // If authentication is needed, it defaults to the HF_TOKEN environment variable (if set),
 // or you can configure it explicitly with Repo.WithAuth.
 func New(id string) *Repo {
+	repoID, revision, variant := ParseRepoSpec(id)
+	if revision == "" {
+		revision = "main"
+	}
 	hfEndpoint := os.Getenv("HF_ENDPOINT")
 	if hfEndpoint == "" {
 		hfEndpoint = "https://huggingface.co"
@@ -91,9 +129,10 @@ func New(id string) *Repo {
 		hfEndpoint = strings.TrimSuffix(hfEndpoint, "/")
 	}
 	return &Repo{
-		ID:                  id,
+		ID:                  repoID,
 		repoType:            RepoTypeModel,
-		revision:            "main",
+		revision:            revision,
+		variant:             variant,
 		hfEndpoint:          hfEndpoint,
 		authToken:           os.Getenv("HF_TOKEN"),
 		cacheDir:            DefaultCacheDir(),
@@ -138,6 +177,25 @@ func (r *Repo) WithExtraBlobsInfo(extraBlobsInfo bool) *Repo {
 func (r *Repo) WithRevision(revision string) *Repo {
 	r.revision = revision
 	return r
+}
+
+// Revision returns the configured git revision (branch, tag, or commit hash) for this Repo.
+func (r *Repo) Revision() string {
+	return r.revision
+}
+
+// WithVariant sets an optional variant selector within the repository (for example, a GGUF
+// quantization tag like "Q4_K_M" or a specific filename).
+//
+// This can also be specified inline in [New] via "<owner>/<repo>:<variant>".
+func (r *Repo) WithVariant(variant string) *Repo {
+	r.variant = variant
+	return r
+}
+
+// Variant returns the optional variant selector configured for this Repo (or "" if unset).
+func (r *Repo) Variant() string {
+	return r.variant
 }
 
 // WithCacheDir sets the cacheDir to the given directory.
@@ -299,5 +357,12 @@ func (r *Repo) repoSnapshotsDir() (string, error) {
 
 // String implements fmt.Stringer.
 func (r *Repo) String() string {
-	return r.ID
+	s := r.ID
+	if r.revision != "" && r.revision != "main" {
+		s += "@" + r.revision
+	}
+	if r.variant != "" {
+		s += ":" + r.variant
+	}
+	return s
 }

@@ -81,7 +81,11 @@ func (m *Model) ensureGGUFHeader() error {
 		if len(m.ggufFiles) == 0 {
 			m.detectRepoFormats()
 		}
-		m.ggufFile = gguf.SelectGGUFFile(m.ggufFiles)
+		var err error
+		m.ggufFile, err = gguf.SelectGGUFFileForVariant(m.ggufFiles, m.Repo.Variant())
+		if err != nil {
+			return errors.Wrapf(err, "transformer: selecting GGUF file in repository %q", m.Repo.String())
+		}
 	}
 	if m.ggufFile == "" {
 		return errors.Errorf("transformer: no .gguf file found in repository %q", m.Repo.ID)

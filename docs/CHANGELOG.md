@@ -3,6 +3,11 @@
 ## Unreleased
 
 - 2026/12/03:
+  - `hub`, `models/gguf`, `models/transformer`, `cmd/hubinfo`, `examples/msmarco/benchmark_embed`:
+    - Added inline `<owner>/<repo>[@<revision>][:<variant>]` repository spec parsing via `hub.ParseRepoSpec` and `hub.New` (e.g., `unsloth/Qwen3.5-4B-GGUF:Q4_K_M` or `unsloth/Qwen3.5-4B-GGUF@main:UD-Q4_K_XL`), exposing `Repo.Revision()`, `Repo.Variant()`, and `Repo.WithVariant(...)` while keeping `Repo.ID` and cache layout unchanged.
+    - Added `gguf.SelectGGUFFileForVariant` (matching exact path, basename, parent directory, or delimited quantization tag while excluding `mmproj*` unless explicitly requested, with actionable errors on missing/ambiguous matches) and wired `gguf.Model.Load` and `transformer.LoadModel` to honor `repo.Variant()`.
+    - Updated `cmd/hubinfo` to display `Revision` (when non-`main`) and `Variant` (when set).
+    - Removed `-gguf_file` from `examples/msmarco/benchmark_embed` in favor of passing `:<variant>` inline in `-model`.
   - `examples/dolly/browse`:
     - Added `-save=<file>` flag to save generated responses, per-example timings/speeds (indexed by 1-based example number), warm summary stats, and CLI flags to a JSON file.
     - Added `-teacher_forced=<saved_file>` flag to force GoMLX KV-cache generation to follow saved reference tokens for apples-to-apples performance benchmarking across backends while tracking exact sentence and token match counts, displaying saved baseline stats in the summary, and emitting warnings on `-prompt_tokens`/`-gen_tokens` mismatches or uncovered `-n`/`-ex` examples.

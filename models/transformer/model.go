@@ -129,9 +129,20 @@ func LoadModel(repo *hub.Repo) (*Model, error) {
 	hasInfo := repo.DownloadInfo(false) == nil
 	if hasInfo {
 		hasSafeTensors := m.detectRepoFormats()
-		if !hasSafeTensors && len(m.ggufFiles) > 0 {
-			m.isGGUF = true
-			m.ggufFile = gguf.SelectGGUFFile(m.ggufFiles)
+		if len(m.ggufFiles) > 0 {
+			if !hasSafeTensors {
+				selected, err := gguf.SelectGGUFFileForVariant(m.ggufFiles, repo.Variant())
+				if err != nil {
+					return nil, fmt.Errorf("failed to select GGUF file in repo %q: %w", repo.String(), err)
+				}
+				m.isGGUF = true
+				m.ggufFile = selected
+			} else if repo.Variant() != "" {
+				if selected, err := gguf.SelectGGUFFileForVariant(m.ggufFiles, repo.Variant()); err == nil {
+					m.isGGUF = true
+					m.ggufFile = selected
+				}
+			}
 		}
 		if !repo.HasFile("config.json") && !m.isGGUF {
 			return nil, fmt.Errorf("config.json is missing or failed to download from repo")
