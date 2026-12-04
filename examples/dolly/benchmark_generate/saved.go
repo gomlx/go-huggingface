@@ -68,6 +68,8 @@ type savedGoMLXSummary struct {
 	DecodeCPUTimeSec   float64 `json:"decode_cpu_time_sec"`
 	DecodeTokPerSec    float64 `json:"decode_tok_per_sec"`
 	TotalDurationSec   float64 `json:"total_duration_sec"`
+	CompileDurationSec float64 `json:"compile_duration_sec,omitempty"`
+	CompileCount       int     `json:"compile_count,omitempty"`
 	MaxRSSBytes        int64   `json:"max_rss_bytes,omitempty"`
 }
 
@@ -107,6 +109,8 @@ type savedGoMLXRun struct {
 	DecodeCPUTimeSec   float64 `json:"decode_cpu_time_sec"`
 	DecodeTokPerSec    float64 `json:"decode_tok_per_sec"`
 	TotalDurationSec   float64 `json:"total_duration_sec"`
+	CompileDurationSec float64 `json:"compile_duration_sec,omitempty"`
+	CompileCount       int     `json:"compile_count,omitempty"`
 	TeacherMatchedToks int     `json:"teacher_matched_tokens,omitempty"`
 	TeacherTotalToks   int     `json:"teacher_total_tokens,omitempty"`
 	TeacherExactMatch  *bool   `json:"teacher_exact_match,omitempty"`

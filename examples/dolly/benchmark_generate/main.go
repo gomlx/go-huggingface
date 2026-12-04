@@ -29,7 +29,6 @@ import (
 	"github.com/gomlx/gomlx/ml/layers/attention"
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
-	"github.com/gomlx/gomlx/ml/zoo/transformer/generate"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/sample"
 	"k8s.io/klog/v2"
 )
@@ -103,17 +102,18 @@ type generatorRunner struct {
 	headDim           int
 	dtype             dtypes.DType
 	tokenizer         tokenizers.Tokenizer
-	decoder           *generate.Generator
 	promptExec        *model.Exec
 	promptExecDynamic *model.Exec
 	genExec           *model.Exec
+	compiledShapes    map[string]bool
 	template          chatTemplate
 	prefixIDs         []int
 	suffixIDs         []int
 	stopTokens        map[int]bool
+	padTokenID        int
 }
 
-func newGeneratorRunner(modelRepo string, maxPromptTokens, maxGenTokens int) (*generatorRunner, error) {
+func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 	backend, err := compute.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize backend: %w", err)
@@ -167,23 +167,14 @@ func newGeneratorRunner(modelRepo string, maxPromptTokens, maxGenTokens int) (*g
 	tm := hfModel.CreateGoMLXModel(store.RootScope())
 	tm.PopulateKVCacheConfigs()
 
-	var incrementalModelFn generate.KVCacheModelFn = func(scope *model.Scope, newTokens *Node, position *Node, cache kvcache.KVCacheNodes) (*Node, kvcache.KVCacheNodes) {
-		return hfModel.Forward(scope, newTokens, position, nil, nil, cache)
-	}
-
-	maxTotalLen := maxPromptTokens + maxGenTokens
-	decoder := generate.New(incrementalModelFn).
-		WithKVCache(kvCacheConfig, tm.NumKVHeads, tm.HeadDim, tm.DType).
-		WithMaxLength(maxTotalLen).
-		WithDonateStore(*flagDonateStore)
-	decoder.Temperature = 0
-	decoder.TopK = 0
-	decoder.TopP = 0
-
 	stopTokens := make(map[int]bool)
 	if eosTokenID, err := tokenizer.SpecialTokenID(tapi.TokEndOfSentence); err == nil {
-		decoder.WithEOS(eosTokenID)
 		stopTokens[eosTokenID] = true
+	}
+
+	padTokenID := 0
+	if padID, err := tokenizer.SpecialTokenID(tapi.TokPad); err == nil && padID >= 0 {
+		padTokenID = padID
 	}
 
 	tmpl := detectChatTemplate(tokenizer)
@@ -192,7 +183,6 @@ func newGeneratorRunner(modelRepo string, maxPromptTokens, maxGenTokens int) (*g
 			TokenToID(token string) (int, bool)
 		}); ok {
 			if stopID, ok := ttid.TokenToID(tmpl.stopToken); ok {
-				decoder.WithStopTokens(stopID)
 				stopTokens[stopID] = true
 			}
 		}
@@ -208,19 +198,20 @@ func newGeneratorRunner(modelRepo string, maxPromptTokens, maxGenTokens int) (*g
 
 	fmt.Println()
 	return &generatorRunner{
-		backend:       backend,
-		store:         store,
-		hfModel:       hfModel,
-		kvCacheConfig: kvCacheConfig,
-		numKVHeads:    tm.NumKVHeads,
-		headDim:       tm.HeadDim,
-		dtype:         tm.DType,
-		tokenizer:     tokenizer,
-		decoder:       decoder,
-		template:      tmpl,
-		prefixIDs:     prefixIDs,
-		suffixIDs:     suffixIDs,
-		stopTokens:    stopTokens,
+		backend:        backend,
+		store:          store,
+		hfModel:        hfModel,
+		kvCacheConfig:  kvCacheConfig,
+		numKVHeads:     tm.NumKVHeads,
+		headDim:        tm.HeadDim,
+		dtype:          tm.DType,
+		tokenizer:      tokenizer,
+		compiledShapes: make(map[string]bool),
+		template:       tmpl,
+		prefixIDs:      prefixIDs,
+		suffixIDs:      suffixIDs,
+		stopTokens:     stopTokens,
+		padTokenID:     padTokenID,
 	}, nil
 }
 
@@ -352,11 +343,14 @@ type genResult struct {
 	allGenIDs            []int
 	stoppedOnEOS         bool
 	promptTokens         int
+	bucketLen            int
 	genTokens            int
 	ttft                 time.Duration
 	decodeTime           time.Duration
 	decodeCPUTime        time.Duration
 	totalTime            time.Duration
+	compileTime          time.Duration
+	compileCount         int
 	teacherForced        bool
 	teacherExactMatch    bool
 	teacherMatchedTokens int
@@ -366,57 +360,30 @@ type genResult struct {
 	firstMismatchWant    int // -1 indicates a stop token was expected
 }
 
-func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenTokens int) (genResult, error) {
-	promptIDs := r.encodePrompt(record, maxPromptTokens)
-	var allGenIDs []int
-	var displayIDs []int
-
+func (r *generatorRunner) ensureCompiled(exec *model.Exec, tag string, dynamicFirstSeqAxis bool, inputShapes []shapes.Shape) (compiled bool, dur time.Duration, err error) {
+	var sb strings.Builder
+	sb.WriteString(tag)
+	for i, sh := range inputShapes {
+		sb.WriteByte('|')
+		if dynamicFirstSeqAxis && i == 0 && sh.Rank() >= 2 {
+			norm := sh.Clone()
+			norm.Dimensions[1] = shapes.DynamicDim
+			sb.WriteString(norm.String())
+		} else {
+			sb.WriteString(sh.String())
+		}
+	}
+	key := sb.String()
+	if r.compiledShapes[key] {
+		return false, 0, nil
+	}
 	start := time.Now()
-	var ttft time.Duration
-	var decodeStart time.Time
-	var decodeStartCPU time.Duration
-	err := r.decoder.GenerateStreaming(r.backend, r.store.RootScope(), promptIDs, func(token int) bool {
-		if len(allGenIDs) == 0 {
-			ttft = time.Since(start)
-			decodeStart = time.Now()
-			decodeStartCPU = support.CPUTime()
-		}
-		allGenIDs = append(allGenIDs, token)
-		if !r.stopTokens[token] {
-			displayIDs = append(displayIDs, token)
-		}
-		if maxGenTokens > 0 && len(allGenIDs) >= maxGenTokens {
-			return false
-		}
-		return true
-	})
-	endCPU := support.CPUTime()
-	totalTime := time.Since(start)
-	var decodeTime, decodeCPUTime time.Duration
-	if !decodeStart.IsZero() {
-		decodeTime = time.Since(decodeStart)
-		decodeCPUTime = endCPU - decodeStartCPU
-	} else {
-		ttft = totalTime
+	if _, err := exec.Compile(inputShapes...); err != nil {
+		return false, 0, err
 	}
-	if err != nil {
-		return genResult{}, err
-	}
-
-	rawText := r.tokenizer.Decode(displayIDs)
-	stoppedOnEOS := len(allGenIDs) > 0 && r.stopTokens[allGenIDs[len(allGenIDs)-1]]
-	return genResult{
-		text:          strings.TrimSpace(rawText),
-		rawText:       rawText,
-		allGenIDs:     allGenIDs,
-		stoppedOnEOS:  stoppedOnEOS,
-		promptTokens:  len(promptIDs),
-		genTokens:     len(allGenIDs),
-		ttft:          ttft,
-		decodeTime:    decodeTime,
-		decodeCPUTime: decodeCPUTime,
-		totalTime:     totalTime,
-	}, nil
+	dur = time.Since(start)
+	r.compiledShapes[key] = true
+	return true, dur, nil
 }
 
 func (r *generatorRunner) getPromptExec(useDynamic bool) (*model.Exec, error) {
@@ -429,10 +396,18 @@ func (r *generatorRunner) getPromptExec(useDynamic bool) (*model.Exec, error) {
 
 	exec, err := model.NewExec(r.backend, r.store, func(scope *model.Scope, inputs []*Node) []*Node {
 		tokens := inputs[0]
-		cache := r.kvCacheConfig.DeserializeNodes(inputs[1:])
+		var seqLenNode *Node
+		var cacheInputs []*Node
+		if useDynamic {
+			cacheInputs = inputs[1:]
+		} else {
+			seqLenNode = inputs[1]
+			cacheInputs = inputs[2:]
+		}
+		cache := r.kvCacheConfig.DeserializeNodes(cacheInputs)
 		g := tokens.Graph()
 		positionNode := Const(g, int32(0))
-		logits, updatedCache := r.hfModel.Forward(scope, tokens, positionNode, nil, nil, cache)
+		logits, updatedCache := r.hfModel.Forward(scope, tokens, positionNode, seqLenNode, nil, cache)
 		serializedUpdatedCache, err := r.kvCacheConfig.SerializeNodes(updatedCache)
 		if err != nil {
 			panic(err)
@@ -469,6 +444,7 @@ func (r *generatorRunner) getPromptExec(useDynamic bool) (*model.Exec, error) {
 		r.promptExecDynamic = exec
 		return r.promptExecDynamic, nil
 	}
+	exec.SetMaxCache(-1)
 	r.promptExec = exec
 	return r.promptExec, nil
 }
@@ -532,12 +508,15 @@ func extractSingleToken(t *tensors.Tensor) (int, error) {
 	}
 }
 
-// generateTeacherForced runs KV-cached prefill + incremental decode using the same compiled
-// graphs as generate.Generator. When ref != nil, each decode step feeds the saved reference
-// token while checking whether GoMLX's own greedy prediction matches it. When ref == nil
-// (e.g. an example not covered by the saved file), it falls back to free-running generation
-// on the same compiled executors.
-func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTokens, maxGenTokens int, ref *teacherRef) (genResult, error) {
+// generate runs KV-cached prefill + incremental decode using compiled executors.
+// On backends without dynamic shapes (e.g. XLA), prompts are right-padded using TwoBits bucketing
+// (support.TwoBitBucketLen) to bound the number of compiled prefill graphs. Any graph compilation
+// is triggered explicitly before timing so JIT compilation time is discounted from TTFT, decode,
+// and total execution timings.
+//
+// When ref != nil, each decode step feeds the saved reference token while checking whether GoMLX's
+// own greedy prediction matches it. When ref == nil, it runs free-running greedy generation.
+func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenTokens int, ref *teacherRef) (genResult, error) {
 	promptIDs := r.encodePrompt(record, maxPromptTokens)
 	promptLen := len(promptIDs)
 	maxTotalLen := maxPromptTokens + maxGenTokens
@@ -573,32 +552,88 @@ func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTo
 	}
 	useDynamicPrompt := r.backend.Capabilities().HasDynamicShapes() && promptLen <= minCacheCap
 
+	bucketLen := promptLen
+	if !useDynamicPrompt && promptLen <= minCacheCap {
+		bucketLen = min(support.TwoBitBucketLen(promptLen), minCacheCap)
+	}
+
 	promptExec, err := r.getPromptExec(useDynamicPrompt)
 	if err != nil {
 		return genResult{}, err
 	}
 
-	promptInt32 := make([]int32, promptLen)
+	promptInt32 := make([]int32, bucketLen)
 	for i, id := range promptIDs {
 		promptInt32[i] = int32(id)
 	}
-	promptTensor := tensors.FromFlatDataAndDimensions(promptInt32, 1, promptLen)
+	for i := promptLen; i < bucketLen; i++ {
+		promptInt32[i] = int32(r.padTokenID)
+	}
+	promptTensor := tensors.FromFlatDataAndDimensions(promptInt32, 1, bucketLen)
 
-	promptInputs := make([]any, 1+len(kvSerialized))
-	promptInputs[0] = promptTensor
+	var seqLenTensor *tensors.Tensor
+	var promptShapes []shapes.Shape
+	var promptTag string
+	if useDynamicPrompt {
+		promptTag = "prompt_dyn"
+		promptShapes = make([]shapes.Shape, 1+len(kvSerialized))
+		promptShapes[0] = promptTensor.Shape()
+		for i, ct := range kvSerialized {
+			promptShapes[i+1] = ct.Shape()
+		}
+	} else {
+		promptTag = "prompt"
+		seqLenTensor = tensors.FromValue(int32(promptLen))
+		promptShapes = make([]shapes.Shape, 2+len(kvSerialized))
+		promptShapes[0] = promptTensor.Shape()
+		promptShapes[1] = seqLenTensor.Shape()
+		for i, ct := range kvSerialized {
+			promptShapes[i+2] = ct.Shape()
+		}
+	}
+
+	var compileTime time.Duration
+	var compileCount int
+	if compiled, dur, err := r.ensureCompiled(promptExec, promptTag, useDynamicPrompt, promptShapes); err != nil {
+		promptTensor.FinalizeAll()
+		if seqLenTensor != nil {
+			seqLenTensor.FinalizeAll()
+		}
+		return genResult{}, fmt.Errorf("prompt compile failed: %w", err)
+	} else if compiled {
+		compileTime += dur
+		compileCount++
+	}
+
+	var promptInputs []any
+	if useDynamicPrompt {
+		promptInputs = make([]any, 1+len(kvSerialized))
+		promptInputs[0] = promptTensor
+	} else {
+		promptInputs = make([]any, 2+len(kvSerialized))
+		promptInputs[0] = promptTensor
+		promptInputs[1] = seqLenTensor
+	}
+	kvOffset := len(promptInputs) - len(kvSerialized)
 	for i, ct := range kvSerialized {
 		donated, err := DonateTensorBuffer(ct, r.backend, 0)
 		if err != nil {
 			promptTensor.FinalizeAll()
+			if seqLenTensor != nil {
+				seqLenTensor.FinalizeAll()
+			}
 			return genResult{}, err
 		}
-		promptInputs[i+1] = donated
+		promptInputs[kvOffset+i] = donated
 	}
 	kvCacheTensors = nil // buffers donated into promptExec
 
-	start := time.Now()
+	prefillStart := time.Now()
 	outputs, err := promptExec.Call(promptInputs...)
 	promptTensor.FinalizeAll()
+	if seqLenTensor != nil {
+		seqLenTensor.FinalizeAll()
+	}
 	if err != nil {
 		return genResult{}, fmt.Errorf("prompt prefill failed: %w", err)
 	}
@@ -612,9 +647,7 @@ func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTo
 		return genResult{}, err
 	}
 
-	ttft := time.Since(start)
-	decodeStart := time.Now()
-	decodeStartCPU := support.CPUTime()
+	ttft := time.Since(prefillStart)
 
 	totalSteps := maxGenTokens
 	if ref != nil {
@@ -670,11 +703,35 @@ func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTo
 		shouldContinue = false
 	}
 
+	var decodeTime, decodeCPUTime time.Duration
 	if shouldContinue && totalSteps > 1 {
 		genExec, err := r.getGenExec()
 		if err != nil {
 			return genResult{}, err
 		}
+
+		// Pre-compile genExec before starting decode timers so initial decode JIT compilation
+		// is discounted from decodeTime, decodeCPUTime, and totalTime.
+		initialKVSer, err := r.kvCacheConfig.SerializeTensors(kvCacheTensors)
+		if err != nil {
+			return genResult{}, err
+		}
+		genShapes := make([]shapes.Shape, 2+len(initialKVSer))
+		genShapes[0] = shapes.Make(dtypes.Int32, 1)
+		genShapes[1] = shapes.Make(dtypes.Int32)
+		for i, ct := range initialKVSer {
+			genShapes[i+2] = ct.Shape()
+		}
+		if compiled, dur, err := r.ensureCompiled(genExec, "gen", false, genShapes); err != nil {
+			return genResult{}, fmt.Errorf("decode compile failed: %w", err)
+		} else if compiled {
+			compileTime += dur
+			compileCount++
+		}
+
+		decodeStart := time.Now()
+		decodeStartCPU := support.CPUTime()
+		var decodeCompileWall, decodeCompileCPU time.Duration
 
 		for step := 1; step < totalSteps; step++ {
 			position := promptLen + step - 1
@@ -683,9 +740,11 @@ func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTo
 			if err != nil {
 				return genResult{}, err
 			}
+			cacheGrew := false
 			for path, oldT := range kvCacheTensors {
 				if newT, ok := padded[path]; ok && newT != oldT {
 					oldT.FinalizeAll()
+					cacheGrew = true
 				}
 			}
 			kvCacheTensors = padded
@@ -693,6 +752,24 @@ func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTo
 			kvSerialized, err = r.kvCacheConfig.SerializeTensors(kvCacheTensors)
 			if err != nil {
 				return genResult{}, err
+			}
+
+			if cacheGrew {
+				cWallStart := time.Now()
+				cCPUStart := support.CPUTime()
+				for i, ct := range kvSerialized {
+					genShapes[i+2] = ct.Shape()
+				}
+				compiled, dur, err := r.ensureCompiled(genExec, "gen", false, genShapes)
+				if err != nil {
+					return genResult{}, fmt.Errorf("decode compile at step %d (position %d) failed: %w", step, position, err)
+				}
+				if compiled {
+					compileTime += dur
+					compileCount++
+					decodeCompileWall += time.Since(cWallStart)
+					decodeCompileCPU += support.CPUTime() - cCPUStart
+				}
 			}
 
 			var prevToken int
@@ -745,12 +822,13 @@ func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTo
 				break
 			}
 		}
+
+		endCPU := support.CPUTime()
+		decodeTime = max(time.Since(decodeStart)-decodeCompileWall, 0)
+		decodeCPUTime = max((endCPU-decodeStartCPU)-decodeCompileCPU, 0)
 	}
 
-	endCPU := support.CPUTime()
-	totalTime := time.Since(start)
-	decodeTime := time.Since(decodeStart)
-	decodeCPUTime := endCPU - decodeStartCPU
+	totalTime := ttft + decodeTime
 
 	rawText := r.tokenizer.Decode(displayIDs)
 	stoppedOnEOS := len(allGenIDs) > 0 && r.stopTokens[allGenIDs[len(allGenIDs)-1]]
@@ -761,11 +839,14 @@ func (r *generatorRunner) generateTeacherForced(record dolly.Record, maxPromptTo
 		allGenIDs:     allGenIDs,
 		stoppedOnEOS:  stoppedOnEOS,
 		promptTokens:  promptLen,
+		bucketLen:     bucketLen,
 		genTokens:     len(allGenIDs),
 		ttft:          ttft,
 		decodeTime:    decodeTime,
 		decodeCPUTime: decodeCPUTime,
 		totalTime:     totalTime,
+		compileTime:   compileTime,
+		compileCount:  compileCount,
 	}
 	if ref != nil {
 		comparedTotal := len(ref.tokenIDs)
@@ -878,7 +959,7 @@ func main() {
 	var runner *generatorRunner
 	if *flagModel != "" {
 		var err error
-		runner, err = newGeneratorRunner(*flagModel, *flagPromptTokens, *flagGenTokens)
+		runner, err = newGeneratorRunner(*flagModel)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "\n%v\n", err)
 			os.Exit(1)
@@ -946,6 +1027,8 @@ func main() {
 	var firstTTFT, firstDecodeTime, firstDecodeCPUTime, firstTime time.Duration
 	var warmPromptTokens, warmGenTokens, warmDecodeTokens int
 	var warmTTFT, warmDecodeTime, warmDecodeCPUTime, warmTime time.Duration
+	var totalCompileTime time.Duration
+	var totalCompileCount int
 	var firstOllamaPromptTokens, firstOllamaGenTokens int
 	var firstOllamaPrefillTime, firstOllamaDecodeTime, firstOllamaWallTime time.Duration
 	var warmOllamaPromptTokens, warmOllamaGenTokens int
@@ -1014,13 +1097,13 @@ func main() {
 			if teacherSaved != nil {
 				savedEx = teacherSaved.Examples[recordIdx]
 				ref = buildTeacherRef(runner.tokenizer, runner.stopTokens, savedEx, teacherSaved.Flags.Model, *flagModel, *flagGenTokens)
-				res, err = runner.generateTeacherForced(record, *flagPromptTokens, *flagGenTokens, ref)
-			} else {
-				res, err = runner.generate(record, *flagPromptTokens, *flagGenTokens)
 			}
+			res, err = runner.generate(record, *flagPromptTokens, *flagGenTokens, ref)
 			if err != nil {
 				klog.Fatalf("Failed to generate with GoMLX for example #%d: %+v", recordIdx, err)
 			}
+			totalCompileTime += res.compileTime
+			totalCompileCount += res.compileCount
 			gomlxText = res.text
 			decodeToks := max(res.genTokens-1, 0)
 			if count == 1 {
@@ -1109,17 +1192,19 @@ func main() {
 					doneReason = "stop"
 				}
 				run := &savedGoMLXRun{
-					Text:              res.text,
-					TokenIDs:          res.allGenIDs,
-					DoneReason:        doneReason,
-					PromptTokens:      res.promptTokens,
-					GenTokens:         res.genTokens,
-					TTFTDurationSec:   res.ttft.Seconds(),
-					PrefillTokPerSec:  prefillTPS,
-					DecodeDurationSec: res.decodeTime.Seconds(),
-					DecodeCPUTimeSec:  res.decodeCPUTime.Seconds(),
-					DecodeTokPerSec:   decodeTPS,
-					TotalDurationSec:  res.totalTime.Seconds(),
+					Text:               res.text,
+					TokenIDs:           res.allGenIDs,
+					DoneReason:         doneReason,
+					PromptTokens:       res.promptTokens,
+					GenTokens:          res.genTokens,
+					TTFTDurationSec:    res.ttft.Seconds(),
+					PrefillTokPerSec:   prefillTPS,
+					DecodeDurationSec:  res.decodeTime.Seconds(),
+					DecodeCPUTimeSec:   res.decodeCPUTime.Seconds(),
+					DecodeTokPerSec:    decodeTPS,
+					TotalDurationSec:   res.totalTime.Seconds(),
+					CompileDurationSec: res.compileTime.Seconds(),
+					CompileCount:       res.compileCount,
 				}
 				if res.rawText != res.text {
 					run.RawResponse = res.rawText
@@ -1141,12 +1226,21 @@ func main() {
 					header = "Generated Response (GoMLX)"
 				}
 				fmt.Printf("\n%s:\n%s\n", header, res.text)
-				fmt.Printf("\n[GoMLX Stats: prompt=%d tok, gen=%d tok, TTFT=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), total=%s, MaxRSS=%s]\n",
-					res.promptTokens, res.genTokens,
+				promptDesc := fmt.Sprintf("%d tok", res.promptTokens)
+				if res.bucketLen > res.promptTokens {
+					promptDesc = fmt.Sprintf("%d tok (bucket=%d)", res.promptTokens, res.bucketLen)
+				}
+				compileDesc := ""
+				if res.compileCount > 0 {
+					compileDesc = fmt.Sprintf(", compile=%s (%d)", humanize.Duration(res.compileTime), res.compileCount)
+				}
+				fmt.Printf("\n[GoMLX Stats: prompt=%s, gen=%d tok, TTFT=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), total=%s%s, MaxRSS=%s]\n",
+					promptDesc, res.genTokens,
 					humanize.Duration(res.ttft), prefillTPS,
 					humanize.Duration(res.decodeTime), decodeTPS,
 					humanize.Duration(cpuPerTok), cpuCores,
 					humanize.Duration(res.totalTime),
+					compileDesc,
 					humanize.Bytes(support.MaxRSS()))
 
 				if res.teacherForced {
@@ -1315,6 +1409,8 @@ func main() {
 					DecodeCPUTimeSec:   sumDecodeCPUTime.Seconds(),
 					DecodeTokPerSec:    avgDecodeTPS,
 					TotalDurationSec:   sumTime.Seconds(),
+					CompileDurationSec: totalCompileTime.Seconds(),
+					CompileCount:       totalCompileCount,
 					MaxRSSBytes:        maxRSS,
 				}
 			}
@@ -1325,6 +1421,10 @@ func main() {
 					humanize.Duration(sumDecodeTime), avgDecodeTPS,
 					humanize.Duration(avgCPUPerTok), avgCPUCores,
 					humanize.Duration(sumTime))
+			}
+			if totalCompileCount > 0 {
+				fmt.Printf("GoMLX  - JIT Compile: %s (%d graph(s), discounted from timings)\n",
+					humanize.Duration(totalCompileTime), totalCompileCount)
 			}
 			fmt.Printf("GoMLX  - MaxRSS: %s\n", humanize.Bytes(maxRSS))
 		}
