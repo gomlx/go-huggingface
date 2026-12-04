@@ -1,0 +1,195 @@
+{
+  "created_at": "2026-12-04T10:42:54+01:00",
+  "flags": {
+    "n": 11,
+    "ex": 1,
+    "ollama": "qwen3.5:4b",
+    "ollama_host": "http://localhost:11434",
+    "ollama_version": "0.40.2",
+    "prompt_tokens": 1024,
+    "gen_tokens": 512,
+    "donate_store": true,
+    "mmap": false,
+    "force_f32": false
+  },
+  "summary": {
+    "examples_count": 11,
+    "warm_examples": 10,
+    "ollama": {
+      "prompt_tokens": 1566,
+      "gen_tokens": 2494,
+      "prefill_duration_sec": 4.548696,
+      "prefill_tok_per_sec": 344.27449097499596,
+      "decode_duration_sec": 140.580454,
+      "decode_tok_per_sec": 17.7407308700255,
+      "wall_duration_sec": 145.371757338
+    }
+  },
+  "examples": {
+    "1": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Based on the context provided, Virgin Australia commenced its services on **31 August 2000**.\n\nAt that time, it operated under the name **Virgin Blue** with two aircraft serving a single route. The airline later became a major player in the Australian domestic market following the collapse of Ansett Australia in September 2001 and eventually rebranded as Virgin Australia.",
+        "done_reason": "stop",
+        "prompt_tokens": 133,
+        "gen_tokens": 80,
+        "prefill_duration_sec": 0.403636,
+        "prefill_tok_per_sec": 329.5048013556769,
+        "decode_duration_sec": 4.443078,
+        "decode_tok_per_sec": 18.00553580198232,
+        "wall_duration_sec": 6.644247395,
+        "load_duration_sec": 1.7942853570000001
+      }
+    },
+    "10": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "Based on the context provided, **John Moses Browning** (1855–1926) was a highly influential American firearm designer who revolutionized military and civilian weaponry during the 19th and 20th centuries. He is widely regarded as one of the most successful designers of his era for pioneering modern repeating, semi-automatic, and automatic firearms.\n\nHere are the key aspects of his legacy:\n\n*   **Early Start \u0026 Innovation**: He began making firearms at age 13 in his father's shop and received his first patent at just 24. Over his career, he earned a total of **128 firearm patents**.\n*   **Key Mechanical Contributions**:\n    *   **Pistols**: He invented the telescoping bolt, which became the foundation for nearly every modern semi-automatic pistol (including the iconic M1911 and Hi-Power).\n    *   **Shotguns**: He created the **Browning Auto-5**, the first semi-automatic shotgun.\n    *   **Machine Guns**: He developed the first reliable gas-operated firearm, the **Colt–Browning Model 1895**, which set the standard for high-power self-loading designs.\n    *   **Rifles \u0026 Cannons**: He made significant improvements to lever-action and pump-action rifles and contributed heavily to automatic cannon development.\n*   **Enduring Impact**: Many of his designs, such as the M1911 pistol, M1917/M1919 machine guns, M2 heavy machine gun, and the BAR (Browning Automatic Rifle), are still manufactured today with only minor cosmetic changes. His work influenced nearly all categories of firearms design globally.",
+        "done_reason": "stop",
+        "prompt_tokens": 448,
+        "gen_tokens": 356,
+        "prefill_duration_sec": 1.12186,
+        "prefill_tok_per_sec": 399.33681564544594,
+        "decode_duration_sec": 20.006958,
+        "decode_tok_per_sec": 17.79380953366324,
+        "wall_duration_sec": 21.154400879,
+        "load_duration_sec": 0.000899417
+      }
+    },
+    "11": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "Based on the context provided, **Thomas Jefferson** (April 13, 1743 – July 4, 1826) was a pivotal figure in American history known as an American statesman, diplomat, lawyer, architect, philosopher, and Founding Father. He served as the **third president of the United States** from 1801 to 1809.\n\nHis contributions to the nation's founding were foundational:\n*   **Declaration of Independence**: As a member of the Committee of Five appointed by the Second Continental Congress, he was the primary author of this seminal document.\n*   **Early Government Roles**: Before his presidency, he held key positions including the first **United States Secretary of State** under George Washington and the second **Vice President** under John Adams.",
+        "done_reason": "stop",
+        "prompt_tokens": 158,
+        "gen_tokens": 170,
+        "prefill_duration_sec": 0.457457,
+        "prefill_tok_per_sec": 345.38765392157075,
+        "decode_duration_sec": 9.54558,
+        "decode_tok_per_sec": 17.809289744572883,
+        "wall_duration_sec": 10.027604687,
+        "load_duration_sec": 0.000920497
+      }
+    },
+    "2": {
+      "category": "classification",
+      "ollama": {
+        "text": "The correct answer is **Tope**.\n\n**Tope** refers to the **tope fish** (also known as the porgy), which is a marine fish found in the Atlantic Ocean and other parts of the world. It is often confused with the \"rope\" because its name sounds similar, but it has no relation to actual rope.\n\n**Rope**, on the other hand, is a flexible strip of material, typically made from twisted fibers like cotton or synthetic polymers, used for tying things together. It is not a living organism and certainly not a fish.",
+        "done_reason": "stop",
+        "prompt_tokens": 23,
+        "gen_tokens": 120,
+        "prefill_duration_sec": 0.148272,
+        "prefill_tok_per_sec": 155.12031941297076,
+        "decode_duration_sec": 6.721248,
+        "decode_tok_per_sec": 17.8538271463871,
+        "wall_duration_sec": 6.891206252,
+        "load_duration_sec": 0.000878877
+      }
+    },
+    "3": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Camels are often mistaken for being able to drink large amounts of water at once and then go weeks without it, but the reality is more nuanced. While they can indeed survive for extended periods (up to several weeks) without drinking, their primary survival strategy isn't actually storing massive quantities of water in their bodies. Instead, they have evolved a highly efficient set of physiological adaptations that minimize water loss and maximize water retention.\n\nHere are the key mechanisms that allow camels to thrive in arid environments:\n\n### 1. Efficient Kidney Function\nThe camel's kidneys are exceptionally efficient at filtering blood. They can concentrate urine to a much higher degree than humans, producing very little liquid waste while excreting highly concentrated salts. This drastically reduces the amount of water lost through urination. In fact, camels can go days without urinating if conditions allow.\n\n### 2. Minimal Water Loss Through Sweating\nUnlike humans, who sweat profusely to cool down, camels have a unique thermoregulation system. They can tolerate a much wider range of body temperatures (from about 34°C/93°F in the morning to 41°C/106°F by afternoon) without sweating. By allowing their internal temperature to rise, they avoid the need for evaporative cooling through sweat, which saves a significant amount of precious water. They only begin to sweat when their body temperature exceeds roughly 40°C (104°F).\n\n### 3. Reduced Respiratory Water Loss\nCamels have specialized nasal passages that act as a moisture trap. When they exhale hot, dry air in the desert, these passages cool and re-warm the air before it leaves their lungs, causing water vapor to condense back into liquid within the nose. This prevents them from losing large amounts of water through breathing.\n\n### 4. Metabolic Water Production\nWhile camels do not store water like a sponge, they can generate water internally through metabolism. When they digest food (particularly high-fat tissues), their bodies produce metabolic water as a byproduct of cellular respiration. This is similar to how humans get some water from eating fruits or fats, but camels are optimized to extract more from their diet.\n\n### 5. The Myth of the \"Hump\"\nA common misconception is that the hump stores water. In reality, the hump stores **fat**, not water. This fat serves two critical purposes:\n*   **Energy Reserve:** It provides a dense source of",
+        "done_reason": "length",
+        "prompt_tokens": 22,
+        "gen_tokens": 512,
+        "prefill_duration_sec": 0.143806,
+        "prefill_tok_per_sec": 152.9838810619863,
+        "decode_duration_sec": 29.041676,
+        "decode_tok_per_sec": 17.629836514944937,
+        "wall_duration_sec": 29.21092488,
+        "load_duration_sec": 0.001074128
+      }
+    },
+    "4": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "The name of the third daughter is **Alice**.\n\nThis is a classic riddle that often tricks people into listing the names of the sisters mentioned in the question (\"Amy, Jessy, and...\") without realizing that the narrator's name, Alice, is one of them. The sentence starts with \"Alice's parents,\" which implies that Alice is their daughter.",
+        "done_reason": "stop",
+        "prompt_tokens": 34,
+        "gen_tokens": 74,
+        "prefill_duration_sec": 0.17496,
+        "prefill_tok_per_sec": 194.33013260173755,
+        "decode_duration_sec": 4.099654,
+        "decode_tok_per_sec": 18.05030375734147,
+        "wall_duration_sec": 4.297773735,
+        "load_duration_sec": 0.001129138
+      }
+    },
+    "5": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Based on the context provided, Tomoaki Komorida was born on **July 10, 1981**.",
+        "done_reason": "stop",
+        "prompt_tokens": 364,
+        "gen_tokens": 27,
+        "prefill_duration_sec": 0.932948,
+        "prefill_tok_per_sec": 390.16108078906865,
+        "decode_duration_sec": 1.48414,
+        "decode_tok_per_sec": 18.192353821068092,
+        "wall_duration_sec": 2.441294055,
+        "load_duration_sec": 0.001127038
+      }
+    },
+    "6": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "No, having more pieces at the time of stalemate does **not** mean you have won. In fact, it is the opposite: if you are the one with the extra material and you create a stalemate, you have effectively lost the game (or rather, failed to win it).\n\nHere is the breakdown based on the rules and context provided:\n\n1.  **Stalemate Results in a Draw**: The text explicitly states that \"Stalemate results in a draw.\" This means the game ends in a tie, regardless of who has more pieces.\n2.  **The Role of Stalemate for the Weaker Side**: The context notes that during the endgame, stalemate is often used by the player with the **inferior position** (fewer pieces) to force a draw rather than lose.\n3.  **The Consequence for the Stronger Side**: If you are the player with more pieces and you accidentally or intentionally create a stalemate, you have failed to checkmate your opponent. Since checkmate is the only way to win in chess, and stalemate prevents that from happening, the result remains a draw.\n\n**Conclusion:**\nIf you have more pieces and reach a stalemate, the game ends in a **draw**. You have not won; you have simply failed to deliver checkmate. In competitive play, this is often considered a blunder by the player with the material advantage.",
+        "done_reason": "stop",
+        "prompt_tokens": 232,
+        "gen_tokens": 294,
+        "prefill_duration_sec": 0.626964,
+        "prefill_tok_per_sec": 370.03719511806105,
+        "decode_duration_sec": 16.708146,
+        "decode_tok_per_sec": 17.59620726321161,
+        "wall_duration_sec": 17.363095679,
+        "load_duration_sec": 0.001610972
+      }
+    },
+    "7": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Based on the reference text provided, here are the details regarding Lollapalooza:\n\n*   **Location:** It is held annually in **Grant Park in Chicago**. While it began as a touring event, Chicago became its permanent location several years after its inception.\n*   **Founder:** It was conceived and created in 1991 by **Perry Farrell**, the singer of the group Jane's Addiction, as a farewell tour.\n*   **What it is:** Lollapalooza is an **annual four-day music festival** recognized as one of the largest, most iconic, and longest-running festivals in the United States and the world. Beyond music (which includes genres like alternative rock, heavy metal, punk rock, hip hop, and electronic dance music), the event also features visual arts, nonprofit organizations, and political organizations.",
+        "done_reason": "stop",
+        "prompt_tokens": 243,
+        "gen_tokens": 176,
+        "prefill_duration_sec": 0.649498,
+        "prefill_tok_per_sec": 374.1351012628214,
+        "decode_duration_sec": 9.936377,
+        "decode_tok_per_sec": 17.71269346966203,
+        "wall_duration_sec": 10.609620682,
+        "load_duration_sec": 0.001220719
+      }
+    },
+    "8": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "The United Nations Headquarters in New York City was not built on land that was originally owned by a single individual or entity specifically for the UN. Instead, the site was acquired through a combination of **land donation** and **government purchase**.\n\nHere is how the land came to be:\n\n1.  **The Donor**: The primary source of the land was **John D. Rockefeller Jr.** (along with his wife, Eleanor Roosevelt). In 1942, they donated approximately 160 acres of land in Manhattan to the United Nations. This donation was made on the condition that the UN would build its headquarters there and make it available for use by all member states.\n2.  **The Purchaser**: While Rockefeller Jr. provided the land, the actual construction project required funding from the U.S. government. The **United States Congress** appropriated funds to purchase the remaining necessary parcels of land (bringing the total to roughly 180 acres) and to finance the construction of the Secretariat building and other facilities.\n\nTherefore, while **John D. Rockefeller Jr.** is credited with providing the core site through his generous donation, the project was executed with the financial support and legal authority of the **United States Government**.",
+        "done_reason": "stop",
+        "prompt_tokens": 24,
+        "gen_tokens": 253,
+        "prefill_duration_sec": 0.145311,
+        "prefill_tok_per_sec": 165.1629952309185,
+        "decode_duration_sec": 14.318717,
+        "decode_tok_per_sec": 17.6691808351265,
+        "wall_duration_sec": 14.487293474,
+        "load_duration_sec": 0.001435031
+      }
+    },
+    "9": {
+      "category": "brainstorming",
+      "ollama": {
+        "text": "While mobile technology has revolutionized communication, work, and entertainment, excessive or unregulated use can have significant negative effects on human health, productivity, and mental well-being. The impact often stems from **how** we use the device rather than the device itself.\n\nHere are the primary reasons why mobile phone overuse is considered harmful:\n\n### 1. Physical Health Impacts\n*   **Eye Strain and Vision Issues**: Staring at small screens for prolonged periods causes digital eye strain, leading to dry eyes, blurred vision, headaches, and increased risk of myopia (nearsightedness), especially in children.\n*   **Posture and Musculoskeletal Problems**: Constantly looking down at a phone (\"text neck\") strains the cervical spine. This can lead to chronic back pain, shoulder tension, and poor posture over time.\n*   **Sleep Disruption**: Blue light emitted by screens suppresses melatonin production, the hormone that regulates sleep cycles. Using phones before bed can lead to insomnia, fragmented sleep, and reduced sleep quality.\n*   **Radiation Concerns**: While scientific consensus suggests that current mobile radiation levels are generally safe within regulatory limits, some studies suggest a potential link between long-term heavy use and certain health issues like brain tumors or cognitive decline, though more research is needed.\n\n### 2. Mental Health and Cognitive Effects\n*   **Addiction and Dopamine Loops**: Mobile apps are designed with gamification techniques that trigger dopamine releases in the brain, creating an addictive loop similar to gambling or substance abuse. This can lead to compulsive checking behaviors and reduced attention spans.\n*   **Anxiety and Depression**: Constant connectivity creates a fear of missing out (FOMO) and social comparison. Exposure to curated highlights of others' lives on social media often leads to feelings of inadequacy, loneliness, and anxiety.\n*   **Reduced Cognitive Function**: Multitasking via phones fragments attention, reducing the ability to focus deeply on complex tasks. It can also impair memory retention as users rely too heavily on digital storage rather than mental recall.\n\n### 3. Social and Behavioral Consequences\n*   **Erosion of Face-to-Face Interaction**: Being physically present but mentally absent (phubbing) weakens real-world social bonds. This can lead to isolation, reduced empathy, and a decline in communication skills.\n*   **Distraction and Productivity Loss**: The ability to be instantly reachable makes it difficult to maintain deep work sessions. Frequent interruptions",
+        "done_reason": "length",
+        "prompt_tokens": 18,
+        "gen_tokens": 512,
+        "prefill_duration_sec": 0.14762,
+        "prefill_tok_per_sec": 121.93469719550197,
+        "decode_duration_sec": 28.717958,
+        "decode_tok_per_sec": 17.828565666124312,
+        "wall_duration_sec": 28.888543015,
+        "load_duration_sec": 0.001116939
+      }
+    }
+  }
+}
