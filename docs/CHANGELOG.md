@@ -4,6 +4,7 @@
   - `examples/dolly/benchmark_generate`:
     - Added TwoBits prompt bucketing (`support.TwoBitBucketLen`, right-padded with `SeqLen` passed to `hfModel.Forward`) on backends without dynamic shape support (such as `xla:cuda`) to bound the number of compiled prefill graphs, and unified both free-running and `-teacher_forced` generation onto the same cached executor path.
     - Discounted JIT compilation time from `TTFT`, `decode`, `decodeCPUTime`, and `total` timings by explicitly compiling unseen input shapes via `Exec.Compile` outside timed regions (including any mid-decode KV cache growth), reporting total JIT compile duration and compiled graph count in per-example stats, summary output, and `-save` JSON.
+    - Printed live in-place progress (`\r- Generating example %d/%d...`) in `-quiet` mode for both GoMLX and Ollama runs, clearing the line before printing the summary.
 
 ## v0.4.45 - 2026-12-04
 

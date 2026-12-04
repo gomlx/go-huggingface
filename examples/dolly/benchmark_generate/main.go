@@ -1079,6 +1079,12 @@ func main() {
 				fmt.Printf("\nContext:\n%s\n", ctx)
 			}
 			fmt.Printf("\nReference Response:\n%s\n", strings.TrimSpace(record.Response))
+		} else if runner != nil || ollama != nil {
+			if *flagNum > 0 {
+				fmt.Printf("\r- Generating example %d/%d...%s", count, *flagNum, humanize.EraseToEndOfLine)
+			} else {
+				fmt.Printf("\r- Generating example %d...%s", count, humanize.EraseToEndOfLine)
+			}
 		}
 
 		var savedExOut *savedExample
@@ -1348,6 +1354,9 @@ func main() {
 	}
 
 	if runner != nil || ollama != nil {
+		if *flagQuiet && count > 0 {
+			fmt.Printf("\r%s", humanize.EraseToEndOfLine)
+		}
 		// When multiple examples ran, report warm averages skipping example #1 (cold compile/pre-pack/warmup).
 		sumPromptTokens, sumGenTokens, sumDecodeTokens := warmPromptTokens, warmGenTokens, warmDecodeTokens
 		sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime := warmTTFT, warmDecodeTime, warmDecodeCPUTime, warmTime
