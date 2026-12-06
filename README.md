@@ -4,7 +4,7 @@
 [![Tests](https://github.com/gomlx/go-huggingface/actions/workflows/linux_amd64_tests.yaml/badge.svg)](https://github.com/gomlx/go-huggingface/actions/workflows/linux_amd64_tests.yaml)
 [![Slack](https://img.shields.io/badge/Slack-GoMLX-purple.svg?logo=slack)](https://app.slack.com/client/T029RQSE6/C08TX33BX6U)
 [![Documentation](https://img.shields.io/badge/docs-gomlx.github.io-blue.svg)](https://gomlx.github.io/)
-[![Sponsor GoMLX](https://img.shields.io/badge/Sponsor-GoMLX-white?logo=github&style=flat-square)](https://github.com/gomlx/gomlx/blob/main/README.md#-support-the-project)
+[![Sponsor GoMLX](https://img.shields.io/badge/Sponsor-GoMLX-white?logo=github&style=flat-square)](https://github.com/sponsors/gomlx)
 
 ## 📖 Overview
 
@@ -738,10 +738,7 @@ Embeddings:	[2][8][384]float32{
 
 ## 💖 Support the Project
 
-If you find this project helpful, please consider donating (using Stripe.com):
-
-- [GoMLX Sponsorship for Users](https://donate.stripe.com/aFa6oGcrmghAaItbo4gnK00)
-- [GoMLX Sponsorship for Organizations](https://donate.stripe.com/dRmdR80IEc1k5o92RygnK01)
+If you find this project helpful, please consider [supporting our work through GitHub Sponsors](https://github.com/sponsors/gomlx).
 
 Your contribution helps us (currently mostly [me](https://github.com/janpfeifer)) dedicate more time to maintenance
 and add new features for the entire GoMLX ecosystem.
