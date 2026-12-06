@@ -25,7 +25,7 @@ go run ./embed -model=KnightsAnalytics/all-MiniLM-L6-v2 -limit=1000 -warmup
 
 ## [`generate/`](./generate) — LLM Text Generation Benchmark (Databricks Dolly 15k)
 
-Downloads (and caches) the [Databricks Dolly 15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k) instruction-following dataset, prints sample records, and benchmarks autoregressive text generation (TTFT, prefill/decode tok/s, JIT compile time, `MaxRSS`) with GoMLX models and/or a local Ollama server, including saved reference baselines (`generate/saved/`) and `-teacher_forced` evaluation.
+Downloads (and caches) the [Databricks Dolly 15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k) instruction-following dataset, prints sample records, and benchmarks autoregressive text generation (TTFT, prefill/decode tok/s, JIT compile time, `MaxRSS`) with GoMLX models (SafeTensors, GGUF, or ONNX GenAI models with `genai_config.json`) and/or a local Ollama server, including saved reference baselines (`generate/saved/`) and `-teacher_forced` evaluation.
 
 ```bash
 cd benchmarks
@@ -35,6 +35,15 @@ go run ./generate -ex=3
 
 # Generate responses for 3 examples using a GoMLX model:
 go run ./generate -n=3 -model=google/gemma-4-E2B-it -prompt_tokens=1024 -gen_tokens=128
+
+# Benchmark an ONNX GenAI model (reads genai_config.json + tokenizer.json, runs via onnx-gomlx):
+GOMLX_BACKEND=cuda go run ./generate -n=11 -model=KnightsAnalytics/qwen3-4B-int4 -prompt_tokens=1024 -gen_tokens=512 --quiet -teacher_forced=generate/saved/ort-gpu-qwen3-4b-int4.json
+
+# Run ONNX Runtime (ORT) directly on CUDA and save outputs/timings as a reference baseline:
+go run ./generate -n=11 -ort=KnightsAnalytics/qwen3-4B-int4 -ort_ep=cuda -prompt_tokens=1024 -gen_tokens=512 --quiet -save=generate/saved/ort-gpu-qwen3-4b-int4.json
+
+# Compare GoMLX and ORT side-by-side:
+GOMLX_BACKEND=cuda go run ./generate -n=3 -model=KnightsAnalytics/qwen3-4B-int4 -ort=KnightsAnalytics/qwen3-4B-int4 -ort_ep=cuda
 
 # Generate responses using a local Ollama server:
 go run ./generate -n=3 -ollama=gemma4:e2b-it-bf16

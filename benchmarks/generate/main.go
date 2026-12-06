@@ -39,6 +39,9 @@ var (
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
 	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
+	flagORT           = flag.String("ort", "", "HuggingFace ONNX model repository to run directly via ONNX Runtime (e.g. \"KnightsAnalytics/qwen3-4B-int4\"). Can be used alone with -save to produce a reference baseline, or alongside -model to compare.")
+	flagORTEP         = flag.String("ort_ep", "cuda", "ONNX Runtime execution provider for -ort: \"cuda\" or \"cpu\".")
+	flagORTLib        = flag.String("ort_lib", "", "Path to libonnxruntime shared library for -ort (defaults to ORT_SO_PATH or standard install locations).")
 	flagPromptTokens  = flag.Int("prompt_tokens", 1024, "Maximum number of tokens used for prompt+context.")
 	flagGenTokens     = flag.Int("gen_tokens", 128, "Maximum number of tokens to generate.")
 	flagDonateStore   = flag.Bool("donate_store", true, "Donate model weights to shared backend constants for pre-packing without duplicating memory.")
@@ -97,6 +100,7 @@ type generatorRunner struct {
 	backend           compute.Backend
 	store             *model.Store
 	hfModel           *transformer.Model
+	onnxState         *onnxModelState
 	kvCacheConfig     *kvcache.KVCache
 	numKVHeads        int
 	headDim           int
@@ -128,6 +132,15 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 		return nil, fmt.Errorf("failed to load repo %q: %w", modelRepo, err)
 	}
 	fmt.Printf("done (%s)\n", humanize.Duration(time.Since(start)))
+
+	if shouldLoadONNX(repo) {
+		runner, err := newONNXGeneratorRunner(backend, repo, modelRepo)
+		if err != nil {
+			backend.Finalize()
+			return nil, err
+		}
+		return runner, nil
+	}
 
 	fmt.Printf("- Loading model configurations... ")
 	start = time.Now()
@@ -225,6 +238,9 @@ func (r *generatorRunner) close() {
 	if r.genExec != nil {
 		r.genExec.Finalize()
 	}
+	if r.onnxState != nil {
+		r.onnxState.close()
+	}
 	if r.backend != nil {
 		r.backend.Finalize()
 	}
@@ -297,6 +313,27 @@ func buildTeacherRef(tok tokenizers.Tokenizer, stopTokens map[int]bool, savedEx 
 		doneReason = savedEx.Ollama.DoneReason
 		tokenIDs = encodeWithoutSpecialTokens(tok, rawText)
 		expectStop = len(stopTokens) > 0 && (doneReason == "stop" || (doneReason == "" && (maxGenTokens <= 0 || len(tokenIDs) < maxGenTokens)))
+	} else if savedEx.ORT != nil {
+		source = "ORT"
+		text = savedEx.ORT.Text
+		rawText = savedEx.ORT.RawResponse
+		if rawText == "" {
+			rawText = text
+		}
+		doneReason = savedEx.ORT.DoneReason
+		if savedModelName != "" && savedModelName == currentModelName && len(savedEx.ORT.TokenIDs) > 0 {
+			ids := slices.Clone(savedEx.ORT.TokenIDs)
+			if stopTokens[ids[len(ids)-1]] {
+				tokenIDs = ids[:len(ids)-1]
+				expectStop = true
+			} else {
+				tokenIDs = ids
+				expectStop = false
+			}
+		} else {
+			tokenIDs = encodeWithoutSpecialTokens(tok, rawText)
+			expectStop = len(stopTokens) > 0 && (doneReason == "stop" || (doneReason == "" && (maxGenTokens <= 0 || len(tokenIDs) < maxGenTokens)))
+		}
 	} else {
 		source = "GoMLX"
 		text = savedEx.GoMLX.Text
@@ -395,6 +432,9 @@ func (r *generatorRunner) getPromptExec(useDynamic bool) (*model.Exec, error) {
 	}
 
 	exec, err := model.NewExec(r.backend, r.store, func(scope *model.Scope, inputs []*Node) []*Node {
+		if r.onnxState != nil {
+			return r.onnxState.buildPromptGraph(scope, inputs, useDynamic)
+		}
 		tokens := inputs[0]
 		var seqLenNode *Node
 		var cacheInputs []*Node
@@ -454,6 +494,9 @@ func (r *generatorRunner) getGenExec() (*model.Exec, error) {
 		return r.genExec, nil
 	}
 	exec, err := model.NewExec(r.backend, r.store, func(scope *model.Scope, inputs []*Node) []*Node {
+		if r.onnxState != nil {
+			return r.onnxState.buildDecodeGraph(scope, inputs)
+		}
 		token := inputs[0]
 		positionNode := inputs[1]
 		cache := r.kvCacheConfig.DeserializeNodes(inputs[2:])
@@ -526,28 +569,41 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 		initSeqLen = maxTotalLen
 	}
 
-	kvCacheTensors := r.kvCacheConfig.InitializeTensors(1, r.numKVHeads, r.headDim, r.dtype, initSeqLen)
+	var kvCacheTensors map[string]*tensors.Tensor
+	var onnxKVTensors []*tensors.Tensor
 	defer func() {
 		for _, ct := range kvCacheTensors {
 			if ct != nil {
 				ct.FinalizeAll()
 			}
 		}
+		for _, ct := range onnxKVTensors {
+			if ct != nil {
+				ct.FinalizeAll()
+			}
+		}
 	}()
 
-	kvSerialized, err := r.kvCacheConfig.SerializeTensors(kvCacheTensors)
-	if err != nil {
-		return genResult{}, err
-	}
-
+	var kvSerialized []*tensors.Tensor
+	var err error
 	minCacheCap := initSeqLen
-	for _, scopePath := range r.kvCacheConfig.OrderedScopes {
-		lt := r.kvCacheConfig.GetLayerType(scopePath)
-		if lt == attention.LinearLayer {
-			continue
+	if r.onnxState != nil {
+		onnxKVTensors = r.onnxState.initKVTensors(initSeqLen)
+		kvSerialized = onnxKVTensors
+	} else {
+		kvCacheTensors = r.kvCacheConfig.InitializeTensors(1, r.numKVHeads, r.headDim, r.dtype, initSeqLen)
+		kvSerialized, err = r.kvCacheConfig.SerializeTensors(kvCacheTensors)
+		if err != nil {
+			return genResult{}, err
 		}
-		if capLen := r.kvCacheConfig.CacheSeqLen(lt, initSeqLen); capLen < minCacheCap {
-			minCacheCap = capLen
+		for _, scopePath := range r.kvCacheConfig.OrderedScopes {
+			lt := r.kvCacheConfig.GetLayerType(scopePath)
+			if lt == attention.LinearLayer {
+				continue
+			}
+			if capLen := r.kvCacheConfig.CacheSeqLen(lt, initSeqLen); capLen < minCacheCap {
+				minCacheCap = capLen
+			}
 		}
 	}
 	useDynamicPrompt := r.backend.Capabilities().HasDynamicShapes() && promptLen <= minCacheCap
@@ -627,6 +683,7 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 		promptInputs[kvOffset+i] = donated
 	}
 	kvCacheTensors = nil // buffers donated into promptExec
+	onnxKVTensors = nil
 
 	prefillStart := time.Now()
 	outputs, err := promptExec.Call(promptInputs...)
@@ -639,7 +696,11 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 	}
 
 	firstToken := outputs[0]
-	kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[1:])
+	if r.onnxState != nil {
+		onnxKVTensors = outputs[1:]
+	} else {
+		kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[1:])
+	}
 
 	predicted, err := extractSingleToken(firstToken)
 	firstToken.FinalizeAll()
@@ -712,9 +773,14 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 
 		// Pre-compile genExec before starting decode timers so initial decode JIT compilation
 		// is discounted from decodeTime, decodeCPUTime, and totalTime.
-		initialKVSer, err := r.kvCacheConfig.SerializeTensors(kvCacheTensors)
-		if err != nil {
-			return genResult{}, err
+		var initialKVSer []*tensors.Tensor
+		if r.onnxState != nil {
+			initialKVSer = onnxKVTensors
+		} else {
+			initialKVSer, err = r.kvCacheConfig.SerializeTensors(kvCacheTensors)
+			if err != nil {
+				return genResult{}, err
+			}
 		}
 		genShapes := make([]shapes.Shape, 2+len(initialKVSer))
 		genShapes[0] = shapes.Make(dtypes.Int32, 1)
@@ -736,22 +802,36 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 		for step := 1; step < totalSteps; step++ {
 			position := promptLen + step - 1
 
-			padded, err := r.kvCacheConfig.PadTensors(kvCacheTensors, position+1)
-			if err != nil {
-				return genResult{}, err
-			}
 			cacheGrew := false
-			for path, oldT := range kvCacheTensors {
-				if newT, ok := padded[path]; ok && newT != oldT {
-					oldT.FinalizeAll()
+			if r.onnxState != nil {
+				grown, grew, err := r.onnxState.growKVTensors(r.backend, onnxKVTensors, position+1)
+				if err != nil {
+					return genResult{}, err
+				}
+				onnxKVTensors = grown
+				kvSerialized = onnxKVTensors
+				cacheGrew = grew
+				if !r.onnxState.shareBuffer {
+					// Growing KV cache changes shape every step.
 					cacheGrew = true
 				}
-			}
-			kvCacheTensors = padded
+			} else {
+				padded, err := r.kvCacheConfig.PadTensors(kvCacheTensors, position+1)
+				if err != nil {
+					return genResult{}, err
+				}
+				for path, oldT := range kvCacheTensors {
+					if newT, ok := padded[path]; ok && newT != oldT {
+						oldT.FinalizeAll()
+						cacheGrew = true
+					}
+				}
+				kvCacheTensors = padded
 
-			kvSerialized, err = r.kvCacheConfig.SerializeTensors(kvCacheTensors)
-			if err != nil {
-				return genResult{}, err
+				kvSerialized, err = r.kvCacheConfig.SerializeTensors(kvCacheTensors)
+				if err != nil {
+					return genResult{}, err
+				}
 			}
 
 			if cacheGrew {
@@ -794,6 +874,7 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 				stepInputs[i+2] = donated
 			}
 			kvCacheTensors = nil // buffers donated into genExec
+			onnxKVTensors = nil
 
 			outputs, err := genExec.Call(stepInputs...)
 			prevTokenTensor.FinalizeAll()
@@ -803,7 +884,11 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 			}
 
 			nextToken := outputs[0]
-			kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[1:])
+			if r.onnxState != nil {
+				onnxKVTensors = outputs[1:]
+			} else {
+				kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[1:])
+			}
 
 			predicted, err = extractSingleToken(nextToken)
 			nextToken.FinalizeAll()
@@ -926,7 +1011,7 @@ func main() {
 		klog.Fatalf("-ex must be >= 1, got %d", *flagExample)
 	}
 
-	if *flagModel != "" || *flagOllama != "" {
+	if *flagModel != "" || *flagOllama != "" || *flagORT != "" {
 		if *flagPromptTokens <= 0 {
 			klog.Fatalf("-prompt_tokens must be > 0, got %d", *flagPromptTokens)
 		}
@@ -952,8 +1037,8 @@ func main() {
 		}
 	}
 
-	if *flagSave != "" && *flagModel == "" && *flagOllama == "" {
-		fmt.Fprintf(os.Stderr, "WARNING: -save=%q has no effect without -model or -ollama\n", *flagSave)
+	if *flagSave != "" && *flagModel == "" && *flagOllama == "" && *flagORT == "" {
+		fmt.Fprintf(os.Stderr, "WARNING: -save=%q has no effect without -model, -ollama, or -ort\n", *flagSave)
 	}
 
 	var runner *generatorRunner
@@ -980,10 +1065,26 @@ func main() {
 		}
 	}
 
+	var ortRun *ortRunner
+	if *flagORT != "" {
+		var err error
+		ortRun, err = newORTRunner(*flagORT, *flagORTEP, *flagORTLib)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "\n%v\n", err)
+			os.Exit(1)
+		}
+		defer ortRun.close()
+		if runner == nil && ollama == nil {
+			fmt.Println()
+		}
+	}
+
 	if teacherSaved != nil && runner != nil {
 		refDesc := ""
 		if teacherSaved.Flags.Ollama != "" {
 			refDesc = fmt.Sprintf("ollama=%q", teacherSaved.Flags.Ollama)
+		} else if teacherSaved.Flags.ORT != "" {
+			refDesc = fmt.Sprintf("ort=%q (%s)", teacherSaved.Flags.ORT, teacherSaved.Flags.ORTEP)
 		} else if teacherSaved.Flags.Model != "" {
 			refDesc = fmt.Sprintf("model=%q", teacherSaved.Flags.Model)
 		}
@@ -993,12 +1094,13 @@ func main() {
 	}
 
 	var savedOut *savedBenchmark
-	if *flagSave != "" && (runner != nil || ollama != nil) {
+	if *flagSave != "" && (runner != nil || ollama != nil || ortRun != nil) {
 		flags := savedFlags{
 			Num:           *flagNum,
 			Example:       *flagExample,
 			Model:         *flagModel,
 			Ollama:        *flagOllama,
+			ORT:           *flagORT,
 			PromptTokens:  *flagPromptTokens,
 			GenTokens:     *flagGenTokens,
 			DonateStore:   *flagDonateStore,
@@ -1012,6 +1114,10 @@ func main() {
 		if ollama != nil {
 			flags.OllamaHost = ollama.client.BaseURL()
 			flags.OllamaVersion = ollama.version
+		}
+		if ortRun != nil {
+			flags.ORTEP = ortRun.ep
+			flags.ORTVersion = ortRun.version
 		}
 		savedOut = &savedBenchmark{
 			CreatedAt: time.Now().Format(time.RFC3339),
@@ -1033,6 +1139,10 @@ func main() {
 	var firstOllamaPrefillTime, firstOllamaDecodeTime, firstOllamaWallTime time.Duration
 	var warmOllamaPromptTokens, warmOllamaGenTokens int
 	var warmOllamaPrefillTime, warmOllamaDecodeTime, warmOllamaWallTime time.Duration
+	var firstORTPromptTokens, firstORTGenTokens, firstORTDecodeTokens int
+	var firstORTPrefillTime, firstORTDecodeTime, firstORTDecodeCPUTime, firstORTWallTime time.Duration
+	var warmORTPromptTokens, warmORTGenTokens, warmORTDecodeTokens int
+	var warmORTPrefillTime, warmORTDecodeTime, warmORTDecodeCPUTime, warmORTWallTime time.Duration
 	var exactMatches int
 
 	// Teacher-forced tracking & saved baseline accumulation.
@@ -1042,6 +1152,11 @@ func main() {
 	var firstSavedOllamaPrefill, firstSavedOllamaDecode, firstSavedOllamaWall time.Duration
 	var warmSavedOllamaPrompt, warmSavedOllamaGen int
 	var warmSavedOllamaPrefill, warmSavedOllamaDecode, warmSavedOllamaWall time.Duration
+	var savedORTCount int
+	var firstSavedORTPrompt, firstSavedORTGen, firstSavedORTDecodeToks int
+	var firstSavedORTPrefill, firstSavedORTDecode, firstSavedORTWall time.Duration
+	var warmSavedORTPrompt, warmSavedORTGen, warmSavedORTDecodeToks int
+	var warmSavedORTPrefill, warmSavedORTDecode, warmSavedORTWall time.Duration
 	var savedGoMLXCount int
 	var firstSavedGoMLXPrompt, firstSavedGoMLXGen, firstSavedGoMLXDecodeToks int
 	var firstSavedGoMLXTTFT, firstSavedGoMLXDecode, firstSavedGoMLXTotal time.Duration
@@ -1079,7 +1194,7 @@ func main() {
 				fmt.Printf("\nContext:\n%s\n", ctx)
 			}
 			fmt.Printf("\nReference Response:\n%s\n", strings.TrimSpace(record.Response))
-		} else if runner != nil || ollama != nil {
+		} else if runner != nil || ollama != nil || ortRun != nil {
 			if *flagNum > 0 {
 				fmt.Printf("\r- Generating example %d/%d...%s", count, *flagNum, humanize.EraseToEndOfLine)
 			} else {
@@ -1102,7 +1217,11 @@ func main() {
 			)
 			if teacherSaved != nil {
 				savedEx = teacherSaved.Examples[recordIdx]
-				ref = buildTeacherRef(runner.tokenizer, runner.stopTokens, savedEx, teacherSaved.Flags.Model, *flagModel, *flagGenTokens)
+				savedModelName := teacherSaved.Flags.Model
+				if savedEx != nil && savedEx.ORT != nil {
+					savedModelName = teacherSaved.Flags.ORT
+				}
+				ref = buildTeacherRef(runner.tokenizer, runner.stopTokens, savedEx, savedModelName, *flagModel, *flagGenTokens)
 			}
 			res, err = runner.generate(record, *flagPromptTokens, *flagGenTokens, ref)
 			if err != nil {
@@ -1168,6 +1287,27 @@ func main() {
 						warmSavedOllamaDecode += decodeDur
 						warmSavedOllamaWall += wallDur
 					}
+				} else if savedEx.ORT != nil {
+					savedORTCount++
+					prefillDur := durationFromSec(savedEx.ORT.PrefillDurationSec)
+					decodeDur := durationFromSec(savedEx.ORT.DecodeDurationSec)
+					wallDur := durationFromSec(savedEx.ORT.WallDurationSec)
+					sDecToks := max(savedEx.ORT.GenTokens-1, 0)
+					if count == 1 {
+						firstSavedORTPrompt = savedEx.ORT.PromptTokens
+						firstSavedORTGen = savedEx.ORT.GenTokens
+						firstSavedORTDecodeToks = sDecToks
+						firstSavedORTPrefill = prefillDur
+						firstSavedORTDecode = decodeDur
+						firstSavedORTWall = wallDur
+					} else {
+						warmSavedORTPrompt += savedEx.ORT.PromptTokens
+						warmSavedORTGen += savedEx.ORT.GenTokens
+						warmSavedORTDecodeToks += sDecToks
+						warmSavedORTPrefill += prefillDur
+						warmSavedORTDecode += decodeDur
+						warmSavedORTWall += wallDur
+					}
 				} else if savedEx.GoMLX != nil {
 					savedGoMLXCount++
 					ttftDur := durationFromSec(savedEx.GoMLX.TTFTDurationSec)
@@ -1228,7 +1368,7 @@ func main() {
 				header := "Generated Response"
 				if res.teacherForced {
 					header = "Generated Response (GoMLX, teacher-forced predictions)"
-				} else if ollama != nil {
+				} else if ollama != nil || ortRun != nil {
 					header = "Generated Response (GoMLX)"
 				}
 				fmt.Printf("\n%s:\n%s\n", header, res.text)
@@ -1275,6 +1415,12 @@ func main() {
 							humanize.Duration(durationFromSec(savedEx.Ollama.PrefillDurationSec)), savedEx.Ollama.PrefillTokPerSec,
 							humanize.Duration(durationFromSec(savedEx.Ollama.DecodeDurationSec)), savedEx.Ollama.DecodeTokPerSec,
 							humanize.Duration(durationFromSec(savedEx.Ollama.WallDurationSec)))
+					} else if savedEx.ORT != nil && ortRun == nil {
+						fmt.Printf("[Saved ORT Stats: prompt=%d tok, gen=%d tok, prefill=%s (%.2f tok/s), decode=%s (%.2f tok/s), wall=%s]\n",
+							savedEx.ORT.PromptTokens, savedEx.ORT.GenTokens,
+							humanize.Duration(durationFromSec(savedEx.ORT.PrefillDurationSec)), savedEx.ORT.PrefillTokPerSec,
+							humanize.Duration(durationFromSec(savedEx.ORT.DecodeDurationSec)), savedEx.ORT.DecodeTokPerSec,
+							humanize.Duration(durationFromSec(savedEx.ORT.WallDurationSec)))
 					}
 				} else if teacherSaved != nil {
 					fmt.Printf("\n[Teacher-forced: example #%d not in saved file, ran free-running]\n", recordIdx)
@@ -1336,16 +1482,99 @@ func main() {
 			}
 		}
 
-		if runner != nil && ollama != nil && teacherSaved == nil {
-			if gomlxText == ollamaText {
+		var ortText string
+		if ortRun != nil {
+			ores, err := ortRun.generate(record, *flagPromptTokens, *flagGenTokens)
+			if err != nil {
+				klog.Fatalf("Failed to generate with ORT for example #%d: %+v", recordIdx, err)
+			}
+			ortText = ores.text
+			decodeToks := max(ores.genTokens-1, 0)
+			if count == 1 {
+				firstORTPromptTokens = ores.promptTokens
+				firstORTGenTokens = ores.genTokens
+				firstORTDecodeTokens = decodeToks
+				firstORTPrefillTime = ores.ttft
+				firstORTDecodeTime = ores.decodeTime
+				firstORTDecodeCPUTime = ores.decodeCPUTime
+				firstORTWallTime = ores.totalTime
+			} else {
+				warmORTPromptTokens += ores.promptTokens
+				warmORTGenTokens += ores.genTokens
+				warmORTDecodeTokens += decodeToks
+				warmORTPrefillTime += ores.ttft
+				warmORTDecodeTime += ores.decodeTime
+				warmORTDecodeCPUTime += ores.decodeCPUTime
+				warmORTWallTime += ores.totalTime
+			}
+
+			var prefillTPS, decodeTPS, cpuCores float64
+			var cpuPerTok time.Duration
+			if ores.ttft.Seconds() > 0 {
+				prefillTPS = float64(ores.promptTokens) / ores.ttft.Seconds()
+			}
+			if decodeToks > 0 {
+				if ores.decodeTime.Seconds() > 0 {
+					decodeTPS = float64(decodeToks) / ores.decodeTime.Seconds()
+					cpuCores = ores.decodeCPUTime.Seconds() / ores.decodeTime.Seconds()
+				}
+				cpuPerTok = ores.decodeCPUTime / time.Duration(decodeToks)
+			}
+
+			if savedExOut != nil {
+				doneReason := "length"
+				if ores.stoppedOnEOS {
+					doneReason = "stop"
+				}
+				run := &savedORTRun{
+					Text:               ores.text,
+					TokenIDs:           ores.allGenIDs,
+					DoneReason:         doneReason,
+					PromptTokens:       ores.promptTokens,
+					GenTokens:          ores.genTokens,
+					PrefillDurationSec: ores.ttft.Seconds(),
+					PrefillTokPerSec:   prefillTPS,
+					DecodeDurationSec:  ores.decodeTime.Seconds(),
+					DecodeCPUTimeSec:   ores.decodeCPUTime.Seconds(),
+					DecodeTokPerSec:    decodeTPS,
+					WallDurationSec:    ores.totalTime.Seconds(),
+				}
+				if ores.rawText != ores.text {
+					run.RawResponse = ores.rawText
+				}
+				savedExOut.ORT = run
+			}
+
+			if !*flagQuiet {
+				header := "Generated Response"
+				if runner != nil || ollama != nil {
+					header = fmt.Sprintf("Generated Response (ORT/%s)", ortRun.ep)
+				}
+				fmt.Printf("\n%s:\n%s\n", header, ores.text)
+				fmt.Printf("\n[ORT/%s Stats: prompt=%d tok, gen=%d tok, prefill=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), wall=%s, MaxRSS=%s]\n",
+					ortRun.ep, ores.promptTokens, ores.genTokens,
+					humanize.Duration(ores.ttft), prefillTPS,
+					humanize.Duration(ores.decodeTime), decodeTPS,
+					humanize.Duration(cpuPerTok), cpuCores,
+					humanize.Duration(ores.totalTime),
+					humanize.Bytes(support.MaxRSS()))
+			}
+		}
+
+		if runner != nil && (ollama != nil || ortRun != nil) && teacherSaved == nil {
+			otherLabel, otherText := "Ollama", ollamaText
+			if ollama == nil && ortRun != nil {
+				otherLabel, otherText = "ORT", ortText
+			}
+			if gomlxText == otherText {
 				exactMatches++
 				if !*flagQuiet {
-					fmt.Printf("\n[Comparison: EXACT MATCH]\n")
+					fmt.Printf("\n[Comparison (%s): EXACT MATCH]\n", otherLabel)
 				}
 			} else if !*flagQuiet {
-				diffIdx := firstDiffByte(gomlxText, ollamaText)
-				fmt.Printf("\n[Comparison: DIFFERS at byte %d (GoMLX len=%d, Ollama len=%d)]\n",
-					diffIdx, len(gomlxText), len(ollamaText))
+				diffIdx := firstDiffByte(gomlxText, otherText)
+				fmt.Printf("\n[Comparison (%s): DIFFERS at byte %d (GoMLX len=%d, %s len=%d)]\n",
+					otherLabel, diffIdx, len(gomlxText), otherLabel, len(otherText))
 			}
 		}
 		if !*flagQuiet {
@@ -1353,7 +1582,7 @@ func main() {
 		}
 	}
 
-	if runner != nil || ollama != nil {
+	if runner != nil || ollama != nil || ortRun != nil {
 		if *flagQuiet && count > 0 {
 			fmt.Printf("\r%s", humanize.EraseToEndOfLine)
 		}
@@ -1362,8 +1591,12 @@ func main() {
 		sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime := warmTTFT, warmDecodeTime, warmDecodeCPUTime, warmTime
 		sumOllamaPromptTokens, sumOllamaGenTokens := warmOllamaPromptTokens, warmOllamaGenTokens
 		sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime := warmOllamaPrefillTime, warmOllamaDecodeTime, warmOllamaWallTime
+		sumORTPromptTokens, sumORTGenTokens, sumORTDecodeTokens := warmORTPromptTokens, warmORTGenTokens, warmORTDecodeTokens
+		sumORTPrefillTime, sumORTDecodeTime, sumORTDecodeCPUTime, sumORTWallTime := warmORTPrefillTime, warmORTDecodeTime, warmORTDecodeCPUTime, warmORTWallTime
 		sumSavedOllamaPrompt, sumSavedOllamaGen := warmSavedOllamaPrompt, warmSavedOllamaGen
 		sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall := warmSavedOllamaPrefill, warmSavedOllamaDecode, warmSavedOllamaWall
+		sumSavedORTPrompt, sumSavedORTGen, sumSavedORTDecodeToks := warmSavedORTPrompt, warmSavedORTGen, warmSavedORTDecodeToks
+		sumSavedORTPrefill, sumSavedORTDecode, sumSavedORTWall := warmSavedORTPrefill, warmSavedORTDecode, warmSavedORTWall
 		sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks := warmSavedGoMLXPrompt, warmSavedGoMLXGen, warmSavedGoMLXDecodeToks
 		sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal := warmSavedGoMLXTTFT, warmSavedGoMLXDecode, warmSavedGoMLXTotal
 		warmExamples := max(count-1, 0)
@@ -1372,8 +1605,12 @@ func main() {
 			sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime = firstTTFT, firstDecodeTime, firstDecodeCPUTime, firstTime
 			sumOllamaPromptTokens, sumOllamaGenTokens = firstOllamaPromptTokens, firstOllamaGenTokens
 			sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime = firstOllamaPrefillTime, firstOllamaDecodeTime, firstOllamaWallTime
+			sumORTPromptTokens, sumORTGenTokens, sumORTDecodeTokens = firstORTPromptTokens, firstORTGenTokens, firstORTDecodeTokens
+			sumORTPrefillTime, sumORTDecodeTime, sumORTDecodeCPUTime, sumORTWallTime = firstORTPrefillTime, firstORTDecodeTime, firstORTDecodeCPUTime, firstORTWallTime
 			sumSavedOllamaPrompt, sumSavedOllamaGen = firstSavedOllamaPrompt, firstSavedOllamaGen
 			sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall = firstSavedOllamaPrefill, firstSavedOllamaDecode, firstSavedOllamaWall
+			sumSavedORTPrompt, sumSavedORTGen, sumSavedORTDecodeToks = firstSavedORTPrompt, firstSavedORTGen, firstSavedORTDecodeToks
+			sumSavedORTPrefill, sumSavedORTDecode, sumSavedORTWall = firstSavedORTPrefill, firstSavedORTDecode, firstSavedORTWall
 			sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks = firstSavedGoMLXPrompt, firstSavedGoMLXGen, firstSavedGoMLXDecodeToks
 			sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal = firstSavedGoMLXTTFT, firstSavedGoMLXDecode, firstSavedGoMLXTotal
 			warmExamples = 1
@@ -1390,7 +1627,7 @@ func main() {
 
 		if count > 1 {
 			fmt.Printf("=== Summary (%d warm examples, skipping #1) ===\n", count-1)
-		} else if count == 1 && (*flagQuiet || (runner != nil && (ollama != nil || teacherSaved != nil))) {
+		} else if count == 1 && (*flagQuiet || (runner != nil && (ollama != nil || ortRun != nil || teacherSaved != nil))) {
 			fmt.Printf("=== Summary (1 example) ===\n")
 		}
 		if runner != nil {
@@ -1423,7 +1660,7 @@ func main() {
 					MaxRSSBytes:        maxRSS,
 				}
 			}
-			if count > 1 || (count == 1 && (ollama != nil || teacherSaved != nil || *flagQuiet)) {
+			if count > 1 || (count == 1 && (ollama != nil || ortRun != nil || teacherSaved != nil || *flagQuiet)) {
 				fmt.Printf("GoMLX  - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), Total: %s\n",
 					sumPromptTokens, sumGenTokens,
 					humanize.Duration(sumTTFT), avgPrefillTPS,
@@ -1456,13 +1693,51 @@ func main() {
 					WallDurationSec:    sumOllamaWallTime.Seconds(),
 				}
 			}
-			if count > 1 || (count == 1 && (runner != nil || *flagQuiet)) {
+			if count > 1 || (count == 1 && (runner != nil || ortRun != nil || *flagQuiet)) {
 				fmt.Printf("Ollama - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s), Wall: %s\n",
 					sumOllamaPromptTokens, sumOllamaGenTokens,
 					humanize.Duration(sumOllamaPrefillTime), avgPrefillTPS,
 					humanize.Duration(sumOllamaDecodeTime), avgDecodeTPS,
 					humanize.Duration(sumOllamaWallTime))
 			}
+		}
+		if ortRun != nil {
+			var avgPrefillTPS, avgDecodeTPS, avgCPUCores float64
+			var avgCPUPerTok time.Duration
+			if sumORTPrefillTime.Seconds() > 0 {
+				avgPrefillTPS = float64(sumORTPromptTokens) / sumORTPrefillTime.Seconds()
+			}
+			if sumORTDecodeTokens > 0 {
+				if sumORTDecodeTime.Seconds() > 0 {
+					avgDecodeTPS = float64(sumORTDecodeTokens) / sumORTDecodeTime.Seconds()
+					avgCPUCores = sumORTDecodeCPUTime.Seconds() / sumORTDecodeTime.Seconds()
+				}
+				avgCPUPerTok = sumORTDecodeCPUTime / time.Duration(sumORTDecodeTokens)
+			}
+			maxRSS := support.MaxRSS()
+			if summaryOut != nil {
+				summaryOut.ORT = &savedORTSummary{
+					PromptTokens:       sumORTPromptTokens,
+					GenTokens:          sumORTGenTokens,
+					DecodeTokens:       sumORTDecodeTokens,
+					PrefillDurationSec: sumORTPrefillTime.Seconds(),
+					PrefillTokPerSec:   avgPrefillTPS,
+					DecodeDurationSec:  sumORTDecodeTime.Seconds(),
+					DecodeCPUTimeSec:   sumORTDecodeCPUTime.Seconds(),
+					DecodeTokPerSec:    avgDecodeTPS,
+					WallDurationSec:    sumORTWallTime.Seconds(),
+					MaxRSSBytes:        maxRSS,
+				}
+			}
+			if count > 1 || (count == 1 && (runner != nil || ollama != nil || *flagQuiet)) {
+				fmt.Printf("ORT/%s - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), Wall: %s\n",
+					ortRun.ep, sumORTPromptTokens, sumORTGenTokens,
+					humanize.Duration(sumORTPrefillTime), avgPrefillTPS,
+					humanize.Duration(sumORTDecodeTime), avgDecodeTPS,
+					humanize.Duration(avgCPUPerTok), avgCPUCores,
+					humanize.Duration(sumORTWallTime))
+			}
+			fmt.Printf("ORT/%s - MaxRSS: %s\n", ortRun.ep, humanize.Bytes(maxRSS))
 		}
 		if runner != nil && teacherSaved != nil && teacherCompared > 0 {
 			if ollama == nil && savedOllamaCount > 0 && sumSavedOllamaGen > 0 {
@@ -1478,6 +1753,19 @@ func main() {
 					humanize.Duration(sumSavedOllamaPrefill), avgPrefillTPS,
 					humanize.Duration(sumSavedOllamaDecode), avgDecodeTPS,
 					humanize.Duration(sumSavedOllamaWall))
+			} else if ortRun == nil && savedORTCount > 0 && sumSavedORTGen > 0 {
+				var avgPrefillTPS, avgDecodeTPS float64
+				if sumSavedORTPrefill.Seconds() > 0 {
+					avgPrefillTPS = float64(sumSavedORTPrompt) / sumSavedORTPrefill.Seconds()
+				}
+				if sumSavedORTDecodeToks > 0 && sumSavedORTDecode.Seconds() > 0 {
+					avgDecodeTPS = float64(sumSavedORTDecodeToks) / sumSavedORTDecode.Seconds()
+				}
+				fmt.Printf("ORT    (saved) - Prompt: %d tok, Gen: %d tok, Prefill: %s (%.2f tok/s), Decode: %s (%.2f tok/s), Wall: %s\n",
+					sumSavedORTPrompt, sumSavedORTGen,
+					humanize.Duration(sumSavedORTPrefill), avgPrefillTPS,
+					humanize.Duration(sumSavedORTDecode), avgDecodeTPS,
+					humanize.Duration(sumSavedORTWall))
 			} else if savedGoMLXCount > 0 && sumSavedGoMLXGen > 0 {
 				var avgPrefillTPS, avgDecodeTPS float64
 				if sumSavedGoMLXTTFT.Seconds() > 0 {
@@ -1511,7 +1799,7 @@ func main() {
 				summaryOut.MatchedTokens = &mt
 				summaryOut.TotalTokens = &tt
 			}
-		} else if runner != nil && ollama != nil {
+		} else if runner != nil && (ollama != nil || ortRun != nil) {
 			fmt.Printf("Comparison: %d/%d exact matches\n", exactMatches, count)
 			if summaryOut != nil {
 				em, cc := exactMatches, count

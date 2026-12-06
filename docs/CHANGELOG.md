@@ -1,6 +1,9 @@
 ## Unreleased
 
 - 2026/12/06:
+  - `benchmarks/generate`:
+    - Added ONNX GenAI model support (reading `genai_config.json` alongside standard HuggingFace `tokenizer.json` / `tokenizer_config.json`, downloading sibling `.onnx.data` external weights, and executing prefill + incremental KV-cached decode via `onnx-gomlx` in both `past_present_share_buffer` and growing KV-cache modes).
+    - Added direct ONNX Runtime benchmarking flags (`-ort`, `-ort_ep=cuda|cpu`, `-ort_lib`) using an internal `dlopen`-based C API wrapper (`benchmarks/generate/internal/ort`) with GPU `IoBinding` and `past_present_share_buffer`, saving/loading ORT baselines in the same `savedBenchmark` JSON format as Ollama (`-save` / `-teacher_forced`), plus initial saved baseline `benchmarks/generate/saved/ort-gpu-qwen3-4b-int4.json`.
   - `benchmarks`:
     - Consolidated `examples/msmarco/benchmark_embed` and `examples/dolly/benchmark_generate` into a single `benchmarks/` Go sub-module (`benchmarks/embed` and `benchmarks/generate`) so both benchmarks can link `github.com/gomlx/onnx-gomlx` without pulling ONNX dependencies into the root `go-huggingface` module or dataset example packages (`examples/msmarco`, `examples/dolly`).
     - Updated CI (`.github/workflows/linux_amd64_tests.yaml`) and documentation (`README.md`, `benchmarks/README.md`, `examples/{msmarco,dolly}/README.md`, `.agents/AGENTS.md`).
