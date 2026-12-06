@@ -1,3 +1,10 @@
+## Unreleased
+
+- 2026/12/06:
+  - `benchmarks`:
+    - Consolidated `examples/msmarco/benchmark_embed` and `examples/dolly/benchmark_generate` into a single `benchmarks/` Go sub-module (`benchmarks/embed` and `benchmarks/generate`) so both benchmarks can link `github.com/gomlx/onnx-gomlx` without pulling ONNX dependencies into the root `go-huggingface` module or dataset example packages (`examples/msmarco`, `examples/dolly`).
+    - Updated CI (`.github/workflows/linux_amd64_tests.yaml`) and documentation (`README.md`, `benchmarks/README.md`, `examples/{msmarco,dolly}/README.md`, `.agents/AGENTS.md`).
+
 ## v0.4.47 - 2026-12-06
 
 ## v0.4.46 - 2026-12-05

@@ -43,4 +43,6 @@ jobs:
         # Also excludes tests that have large dependencies (e.g.: X11):
         run: |
           go test -short ./...
+          go work init . ./benchmarks
+          cd benchmarks && go test -short ./... && go build ./...
           

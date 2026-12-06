@@ -13,14 +13,13 @@ For more information see:
 * https://huggingface.co/datasets/microsoft/ms_marco : The dataset page on HuggingFace Hub.
 * https://microsoft.github.io/msmarco/ : Microsoft's MS MARCO page.
 
-## `benchmark_embed`
+## Embedding Benchmark ([`benchmarks/embed`](../../benchmarks/embed))
 
-It includes this small binary that will attempt to embed all the MSMARCO passages using the given model,
-and print out the speed. It simply discards the embeddings.
+The MS MARCO embedding benchmark CLI lives in the [`benchmarks/`](../../benchmarks/) sub-module at [`benchmarks/embed`](../../benchmarks/embed) (so it can also link `onnx-gomlx` without pulling ONNX dependencies into this dataset package). It embeds MS MARCO passages using a given model, reports throughput and peak memory, and discards the embeddings.
 
-It's provides 3 functionalities:
+It provides 3 functionalities:
 
-- Check that a model works.
+- Check that a model works (SafeTensors, GGUF, or ONNX).
 - Benchmark it in any supporting backend.
 - Example for someone who needs to do something similar.
 
