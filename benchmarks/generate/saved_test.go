@@ -250,6 +250,21 @@ func TestBuildTeacherRef(t *testing.T) {
 		assert.True(t, ref.expectStop)
 	})
 
+	t.Run("ORTSameModelReusesTokenIDs", func(t *testing.T) {
+		ex := &savedExample{
+			ORT: &savedORTRun{
+				Text:       "ignored",
+				TokenIDs:   []int{71, 72, 2},
+				DoneReason: "stop",
+			},
+		}
+		ref := buildTeacherRef(tok, stopTokens, ex, "KnightsAnalytics/qwen3-4B-int4", "KnightsAnalytics/qwen3-4B-int4", 10)
+		require.NotNil(t, ref)
+		assert.Equal(t, "ORT", ref.source)
+		assert.Equal(t, []int{71, 72}, ref.tokenIDs)
+		assert.True(t, ref.expectStop)
+	})
+
 	t.Run("NilOrEmptyExample", func(t *testing.T) {
 		assert.Nil(t, buildTeacherRef(tok, stopTokens, nil, "", "my/model", 10))
 		assert.Nil(t, buildTeacherRef(tok, stopTokens, &savedExample{}, "", "my/model", 10))

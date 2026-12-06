@@ -25,6 +25,9 @@ type savedFlags struct {
 	Ollama        string `json:"ollama,omitempty"`
 	OllamaHost    string `json:"ollama_host,omitempty"`
 	OllamaVersion string `json:"ollama_version,omitempty"`
+	ORT           string `json:"ort,omitempty"`
+	ORTEP         string `json:"ort_ep,omitempty"`
+	ORTVersion    string `json:"ort_version,omitempty"`
 	Backend       string `json:"backend,omitempty"`
 	PromptTokens  int    `json:"prompt_tokens"`
 	GenTokens     int    `json:"gen_tokens"`
@@ -39,6 +42,7 @@ type savedSummary struct {
 	ExamplesCount int                 `json:"examples_count"`
 	WarmExamples  int                 `json:"warm_examples"`
 	Ollama        *savedOllamaSummary `json:"ollama,omitempty"`
+	ORT           *savedORTSummary    `json:"ort,omitempty"`
 	GoMLX         *savedGoMLXSummary  `json:"gomlx,omitempty"`
 	ExactMatches  *int                `json:"exact_matches,omitempty"`
 	ComparedCount *int                `json:"compared_count,omitempty"`
@@ -55,6 +59,20 @@ type savedOllamaSummary struct {
 	DecodeDurationSec  float64 `json:"decode_duration_sec"`
 	DecodeTokPerSec    float64 `json:"decode_tok_per_sec"`
 	WallDurationSec    float64 `json:"wall_duration_sec"`
+}
+
+// savedORTSummary holds aggregate ONNX Runtime stats across the summarized examples.
+type savedORTSummary struct {
+	PromptTokens       int     `json:"prompt_tokens"`
+	GenTokens          int     `json:"gen_tokens"`
+	DecodeTokens       int     `json:"decode_tokens"`
+	PrefillDurationSec float64 `json:"prefill_duration_sec"`
+	PrefillTokPerSec   float64 `json:"prefill_tok_per_sec"`
+	DecodeDurationSec  float64 `json:"decode_duration_sec"`
+	DecodeCPUTimeSec   float64 `json:"decode_cpu_time_sec"`
+	DecodeTokPerSec    float64 `json:"decode_tok_per_sec"`
+	WallDurationSec    float64 `json:"wall_duration_sec"`
+	MaxRSSBytes        int64   `json:"max_rss_bytes,omitempty"`
 }
 
 // savedGoMLXSummary holds aggregate GoMLX stats across the summarized examples.
@@ -77,7 +95,24 @@ type savedGoMLXSummary struct {
 type savedExample struct {
 	Category string          `json:"category,omitempty"`
 	Ollama   *savedOllamaRun `json:"ollama,omitempty"`
+	ORT      *savedORTRun    `json:"ort,omitempty"`
 	GoMLX    *savedGoMLXRun  `json:"gomlx,omitempty"`
+}
+
+// savedORTRun records the output and timing metrics of a single ONNX Runtime generation.
+type savedORTRun struct {
+	Text               string  `json:"text"`
+	RawResponse        string  `json:"raw_response,omitempty"`
+	TokenIDs           []int   `json:"token_ids,omitempty"`
+	DoneReason         string  `json:"done_reason,omitempty"`
+	PromptTokens       int     `json:"prompt_tokens"`
+	GenTokens          int     `json:"gen_tokens"`
+	PrefillDurationSec float64 `json:"prefill_duration_sec"`
+	PrefillTokPerSec   float64 `json:"prefill_tok_per_sec"`
+	DecodeDurationSec  float64 `json:"decode_duration_sec"`
+	DecodeCPUTimeSec   float64 `json:"decode_cpu_time_sec"`
+	DecodeTokPerSec    float64 `json:"decode_tok_per_sec"`
+	WallDurationSec    float64 `json:"wall_duration_sec"`
 }
 
 // savedOllamaRun records the output and timing metrics of a single Ollama generation.
@@ -118,7 +153,7 @@ type savedGoMLXRun struct {
 
 // hasReference returns true if ex contains at least one saved model response.
 func (ex *savedExample) hasReference() bool {
-	return ex != nil && (ex.Ollama != nil || ex.GoMLX != nil)
+	return ex != nil && (ex.Ollama != nil || ex.ORT != nil || ex.GoMLX != nil)
 }
 
 func saveBenchmark(path string, data *savedBenchmark) error {

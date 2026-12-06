@@ -29,6 +29,9 @@ The packages are strictly decoupled:
 
 ```
 go-huggingface/
+├── benchmarks/                  # Standalone Go sub-module (links onnx-gomlx without polluting root go.mod)
+│   ├── embed/                   # MS MARCO sentence embedding benchmark CLI (SafeTensors, GGUF, ONNX)
+│   └── generate/                # Dolly 15k LLM text generation benchmark CLI (GoMLX, Ollama, teacher-forced)
 ├── cmd/
 │   ├── dataset_download/        # CLI tool to inspect, download, list, and delete dataset files
 │   ├── generate_dataset_structs/ # CLI tool to generate Go structs from Parquet dataset schemas
@@ -40,16 +43,17 @@ go-huggingface/
 │   └── ModelTests.md            # Architecture & developer guide for full model tests (modeltests/)
 ├── examples/
 │   ├── BAAI-bge-small-en-v1.5/  # BGE Small repo constants & README
-│   ├── dolly/                   # Dolly dataset schema & generation benchmark (`benchmark_generate`)
+│   ├── dolly/                   # Dolly 15k Parquet dataset schema (`dolly.Record`)
 │   ├── gemma4-e4bit/            # Gemma 4 E4B interactive generation demo
 │   ├── kalmgemma3/              # KaLM-Gemma3 12B repo helpers & task prompts
 │   ├── minilm-l6-v2-gguf/       # GGUF MiniLM repo constants
-│   ├── msmarco/                 # MS MARCO dataset reader and embedding benchmark
+│   ├── msmarco/                 # MS MARCO Parquet dataset reader & schema
 │   └── timestral/               # Timestral time-series forecasting CLI demo
 ├── hub/                         # Core HuggingFace Hub client (remote, local, and embed modes)
 ├── internal/
 │   ├── downloader/              # Parallel download manager with FIFOSemaphore & atomic file locking
 │   ├── files/                   # File utilities (tilde expansion, flock-based file locking)
+│   ├── ollamaclient/            # Lightweight HTTP client for local Ollama server (used by benchmarks/generate)
 │   └── py/                      # Python parity scripts (e.g., unigram_parity.py)
 ├── modeltests/                  # Unified opt-in (-modeltests) full-model parity test suite & generators
 ├── models/
