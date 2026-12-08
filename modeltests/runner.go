@@ -103,6 +103,7 @@ type VariantSpec struct {
 	Embedding    *EmbeddingSpec  `json:"embedding,omitempty"`
 	Generate     *GenerateSpec   `json:"generate,omitempty"`
 	TimeSeries   *TimeSeriesSpec `json:"timeseries,omitempty"`
+	TTS          *TTSSpec        `json:"tts,omitempty"`
 }
 
 // EmbeddingSpec configures sentence embedding parity tests.
@@ -176,6 +177,43 @@ type TimeSeriesSpec struct {
 	SymmetricAveraging bool    `json:"symmetric_averaging"`
 	ClipNonNegative    bool    `json:"clip_non_negative"`
 	MaxAbsDiff         float64 `json:"max_abs_diff,omitempty"` // Default 1e-4
+}
+
+// TTSSpec configures Text-to-Speech model parity tests (e.g., MMS-TTS / VITS).
+type TTSSpec struct {
+	Architecture      string        `json:"architecture"` // "vits"
+	SamplingRate      int           `json:"sampling_rate"`
+	DurationNoiseFile string        `json:"duration_noise_file"`
+	PriorNoiseFile    string        `json:"prior_noise_file"`
+	WaveformFile      string        `json:"waveform_file"`
+	Cases             []TTSCase     `json:"cases"`
+	Tolerances        TTSTolerances `json:"tolerances,omitempty"`
+}
+
+// TTSCase holds expected token IDs, integer durations, and slice offsets into the binary .f32 files.
+type TTSCase struct {
+	Name                string  `json:"name"`
+	Text                string  `json:"text"`
+	SpeakingRate        float64 `json:"speaking_rate"`
+	NoiseScale          float64 `json:"noise_scale"`
+	NoiseScaleDuration  float64 `json:"noise_scale_duration"`
+	TokenIDs            []int   `json:"token_ids"`
+	Durations           []int32 `json:"durations"`
+	PredictedLength     int     `json:"predicted_length"`
+	SequenceLength      int     `json:"sequence_length"`
+	DurationNoiseOffset int     `json:"duration_noise_offset"`
+	DurationNoiseCount  int     `json:"duration_noise_count"`
+	PriorNoiseOffset    int     `json:"prior_noise_offset"`
+	PriorNoiseCount     int     `json:"prior_noise_count"`
+	WaveformOffset      int     `json:"waveform_offset"`
+	WaveformCount       int     `json:"waveform_count"`
+}
+
+// TTSTolerances controls numerical thresholds for TTS waveform parity checks.
+type TTSTolerances struct {
+	MinCosineSim float64 `json:"min_cosine_sim,omitempty"` // Default 0.9999
+	MaxRMSE      float64 `json:"max_rmse,omitempty"`       // Default 0.002
+	MaxAbsDiff   float64 `json:"max_abs_diff,omitempty"`   // Default 0.02
 }
 
 type loadedSpec struct {

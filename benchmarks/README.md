@@ -57,3 +57,27 @@ go run ./generate -n=50 -prompt_tokens=1024 -gen_tokens=512 -ollama=qwen3.5:4b -
 # Benchmark a GoMLX backend with teacher forcing against a saved reference:
 GOMLX_BACKEND=cuda go run ./generate -n=50 -prompt_tokens=1024 -gen_tokens=512 -model=Qwen/Qwen3.5-4B -teacher_forced=generate/saved/ollama-gpu-qwen3.5-4b-Q4_K_M.json --quiet
 ```
+
+## [`tts/`](./tts) — Text-to-Speech (TTS) Benchmark & Audio Player
+
+Synthesizes speech using Hugging Face Text-to-Speech models (defaulting to `facebook/mms-tts-eng`, Meta AI's English MMS-TTS VITS checkpoint) and reports post-compilation wall time, audio duration, Real-Time Factor (`RTF` / `× realtime`), and `MaxRSS`. By default it synthesizes the opening three paragraphs of *Alice's Adventures in Wonderland* and discards the audio; it also supports writing WAV files (`-output`) and playing speech directly to the computer's speakers (`-audio`, with parallelized synthesis & playback on Linux, macOS, and Windows).
+
+```bash
+cd benchmarks
+
+# Default benchmark (Alice in Wonderland, Ch. 1 ¶1-3; discards audio, prints wall time & MaxRSS):
+GOEXPERIMENT=simd GOMLX_BACKEND=go go run ./tts
+GOMLX_BACKEND=cuda go run ./tts
+
+# Write synthesized speech to a WAV file:
+go run ./tts -text="Hello world! How are you doing today?" -output=hello.wav
+
+# Speak piped text directly through the computer's audio output (implicitly sets -quiet):
+echo "Hello world! How are you doing today ?" | go run ./tts -audio
+
+# Speak in another MMS-TTS language (e.g., Spanish, French, Portuguese):
+echo "Hola mundo, ¿cómo estás hoy?" | go run ./tts -lang=spa -audio
+
+# Stream WAV over SSH to a local player (Linux pw-play shown; use -output=-):
+ssh galactica 'cd ~/Projects/gomlx/go-huggingface/benchmarks && echo "Hello over SSH!" | GOEXPERIMENT=simd GOMLX_BACKEND=go go run ./tts -output=-' | pw-play -
+```

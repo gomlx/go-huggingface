@@ -36,7 +36,7 @@ var (
 	flagCachedOnly = flag.Bool("cached_only", false,
 		"Skip models whose files are not already present in the local HuggingFace cache.")
 	flagTag = flag.String("tag", "",
-		"Only run models carrying this tag (e.g. gguf, safetensors, embed, generate, timeseries).")
+		"Only run models carrying this tag (e.g. gguf, safetensors, embed, generate, timeseries, tts).")
 	flagStrict = flag.Bool("strict", false,
 		"Fail instead of skipping when a gated model lacks HF_TOKEN or cannot be fetched.")
 	flagDebugLayers = flag.Bool("debug_layers", false,
@@ -280,6 +280,8 @@ func TestModels(t *testing.T) {
 				runTransformerModel(t, loaded, sharedSentences, sharedPrompts, backendConfigs)
 			case "timeseries":
 				runTimeSeriesModel(t, loaded, backendConfigs)
+			case "tts":
+				runTTSModel(t, loaded, backendConfigs)
 			default:
 				t.Fatalf("Unknown model family %q in %s", spec.Family, loaded.Dir)
 			}

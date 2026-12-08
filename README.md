@@ -22,6 +22,7 @@ See examples and benchmarks:
   a dedicated Go sub-module (so benchmarks can also link [`onnx-gomlx`](https://github.com/gomlx/onnx-gomlx) without adding transitive dependencies to `go-huggingface`) containing:
   * [`benchmarks/embed`](https://github.com/gomlx/go-huggingface/tree/main/benchmarks/embed): a command-line benchmark and example for sentence embeddings over the MS MARCO dataset (supporting SafeTensors, GGUF, and ONNX models).
   * [`benchmarks/generate`](https://github.com/gomlx/go-huggingface/tree/main/benchmarks/generate): a command-line benchmark and example for autoregressive LLM text generation over the Databricks Dolly 15k dataset (supporting GoMLX models, Ollama, and teacher-forced comparisons).
+  * [`benchmarks/tts`](https://github.com/gomlx/go-huggingface/tree/main/benchmarks/tts): a Text-to-Speech (TTS) speed benchmark (defaulting to the opening 3 paragraphs of *Alice's Adventures in Wonderland*) and interactive CLI speech synthesizer (`-output` WAV export and `-audio` direct speaker playback).
 * [MS MARCO dataset](https://github.com/gomlx/go-huggingface/tree/main/examples/msmarco):
   a small library that provides easy access to this specific dataset, and serves as an example of how to access others.
 * [Databricks Dolly 15k dataset](https://github.com/gomlx/go-huggingface/tree/main/examples/dolly):
@@ -45,6 +46,8 @@ Also, it's generally very easy to add support to new models (at least if they fi
   * `ChristianAzinn/bge-base-en-v1.5-gguf` (GGUF, e.g., `:Q4_0`)
   * `second-state/All-MiniLM-L6-v2-Embedding-GGUF` (GGUF — all 13 quantizations: `Q2_K` through `Q8_0` and `F16`)
   * `tencent/KaLM-Embedding-Gemma3-12B-2511` (SafeTensors, BF16)
+* **Text-to-Speech (TTS)**:
+  * `facebook/mms-tts-eng` (and other `is_uroman: false` per-language `facebook/mms-tts-<iso639-3>` VITS checkpoints, SafeTensors, FP32 — see [`models/tts/README.md`](https://github.com/gomlx/go-huggingface/blob/main/models/tts/README.md))
 * **Time-Series & Vision**:
   * `mistralai/Timestral-28M` and `mistralai/Timestral-123M` (time-series forecasting, `models/timestral`)
   * Segment Anything 2 (`models/sam2`)
