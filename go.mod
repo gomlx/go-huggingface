@@ -8,7 +8,7 @@ require (
 	github.com/eliben/go-sentencepiece v0.7.0
 	github.com/gofrs/flock v0.13.0
 	github.com/gomlx/compute v0.1.41
-	github.com/gomlx/gomlx v0.28.47
+	github.com/gomlx/gomlx v0.28.48
 	github.com/google/uuid v1.6.0
 	github.com/parquet-go/parquet-go v0.29.0
 	github.com/pkg/errors v0.9.1
@@ -30,7 +30,7 @@ require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
-	github.com/gomlx/compute-cuda v0.1.5 // indirect
+	github.com/gomlx/compute-cuda v0.1.6 // indirect
 	github.com/gomlx/compute-onnx v0.1.42 // indirect
 	github.com/gomlx/go-darwinml v0.1.19 // indirect
 	github.com/gomlx/go-xla v0.4.41 // indirect
