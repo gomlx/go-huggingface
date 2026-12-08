@@ -14,6 +14,7 @@ Welcome to the `go-huggingface` codebase. This document is a comprehensive guide
   - Safetensors parsing and zero-copy memory-mapped loading into GoMLX backends (`models/safetensors`).
   - GGUF binary format parsing and pure-Go dequantization (`models/gguf`).
   - HuggingFace transformer config translation to GoMLX computation graphs (`models/transformer`).
+  - Text-to-Speech synthesis (`models/tts`, `models/tts/vits`) and pure-Go WAV audio I/O (`models/audio`).
   - Segment Anything 2 (SAM2) image backbone and mask decoder (`models/sam2`).
 - **Parquet Datasets (`datasets`)**: On-demand downloading, schema inspection, and stream-reading of Parquet-backed HuggingFace datasets with automatic Go struct generation.
 
@@ -31,7 +32,8 @@ The packages are strictly decoupled:
 go-huggingface/
 ├── benchmarks/                  # Standalone Go sub-module (links onnx-gomlx without polluting root go.mod)
 │   ├── embed/                   # MS MARCO sentence embedding benchmark CLI (SafeTensors, GGUF, ONNX)
-│   └── generate/                # Dolly 15k LLM text generation benchmark CLI (GoMLX, Ollama, teacher-forced)
+│   ├── generate/                # Dolly 15k LLM text generation benchmark CLI (GoMLX, Ollama, teacher-forced)
+│   └── tts/                     # Text-to-Speech benchmark & CLI audio player (Alice in Wonderland, -audio, -output)
 ├── cmd/
 │   ├── dataset_download/        # CLI tool to inspect, download, list, and delete dataset files
 │   ├── generate_dataset_structs/ # CLI tool to generate Go structs from Parquet dataset schemas
@@ -40,7 +42,8 @@ go-huggingface/
 ├── docs/
 │   ├── CHANGELOG.md             # Project change log (MANDATORY UPDATE ON EVERY FIX)
 │   ├── GGUF-models.md           # Design & architecture guide for GGUF transformer models
-│   └── ModelTests.md            # Architecture & developer guide for full model tests (modeltests/)
+│   ├── ModelTests.md            # Architecture & developer guide for full model tests (modeltests/)
+│   └── TextToSpeech.md          # Design & architecture guide for TTS models (VITS / MMS-TTS)
 ├── examples/
 │   ├── BAAI-bge-small-en-v1.5/  # BGE Small repo constants & README
 │   ├── dolly/                   # Dolly 15k Parquet dataset schema (`dolly.Record`)
@@ -57,17 +60,20 @@ go-huggingface/
 │   └── py/                      # Python parity scripts (e.g., unigram_parity.py)
 ├── modeltests/                  # Unified opt-in (-modeltests) full-model parity test suite & generators
 ├── models/
+│   ├── audio/                   # Pure-Go audio clip & WAV PCM16/Float32 I/O (zero GoMLX dependency)
 │   ├── gguf/                    # GGUF parser, metadata extraction & k-quant dequantization
 │   ├── image/                   # Image preprocessing graph operations (resize, normalize)
 │   ├── safetensors/             # Safetensors reader, mmap integration & tensor iterators
 │   ├── sam2/                    # Segment Anything 2 (SAM2) model architecture & Segmenter API
 │   ├── timestral/               # Mistral Timestral time-series foundation model
-│   └── transformer/             # Transformer graph builder for GoMLX
+│   ├── transformer/             # Transformer graph builder for GoMLX
+│   └── tts/                     # Text-to-Speech umbrella facade & VITS/MMS-TTS implementation (`tts/vits`)
 └── tokenizers/
     ├── api/                     # Tokenizer interface, TokenSpan, AnnotatedEncoding, EncodeOptions
     ├── bucket/                  # Sentence length bucketing (TwoBitBucket, ByPower, ByPowerBudget)
     ├── hftokenizer/             # Native Go tokenizer engine parsing tokenizer.json (BPE/WordPiece/Unigram)
-    └── sentencepiece/           # SentencePiece processor wrapper (via eliben/go-sentencepiece)
+    ├── sentencepiece/           # SentencePiece processor wrapper (via eliben/go-sentencepiece)
+    └── vits/                    # Pure-Go VitsTokenizer reading tokenizer_config.json + vocab.json
 ```
 
 ---

@@ -1,3 +1,19 @@
+## Unreleased
+
+- 2026/12/08:
+  - `models/audio`, `tokenizers/vits`, `models/tts`, `models/tts/vits`:
+    - Added pure-Go Text-to-Speech (TTS) support starting with the **VITS** (*Variational Inference with adversarial learning for end-to-end Text-to-Speech*) architecture and Meta AI's per-language **MMS-TTS** checkpoints (`facebook/mms-tts-eng` and `facebook/mms-tts-<iso639-3>`).
+    - Added `models/audio` (zero GoMLX/CGo dependency) for float32 audio clips, 16-bit PCM / 32-bit IEEE float WAV encoding & decoding (`WriteWAV`, `SaveWAV`, `WriteWAVFloat32`, `ReadWAV`), and silence-padded concatenation (`Concat`).
+    - Added pure-Go `tokenizers/vits` implementing Hugging Face `VitsTokenizer` (registered in `tokenizers.New` with `vocab.json` pre-fetching, casing normalization, character filtering, Romanian `ț→ţ`, `add_blank` token `0` interspersing, and pluggable `Romanizer` / `Phonemizer` interfaces).
+    - Added `models/tts/vits` implementing a two-stage GoMLX `ChannelsLast` computation graph (Stage 1: relative-position Transformer `VitsTextEncoder` + stochastic/deterministic duration predictor with branchless inverse Rational Quadratic Spline; host alignment bridge with direct prior expansion so Stage 2 static TwoBits bucketing depends only on `melLen`; Stage 2: prior sampling + inverse WaveNet normalizing flow + HiFi-GAN decoder via `ConvGeneral` `InputDilationPerAxis`), with inference-only SafeTensors loading, load-time weight-norm folding, and `PreferConstantsForVariables || SharedConstants` store configuration.
+    - Added high-level `models/tts` facade (`NewSynthesizer`, `RepoMMSEng`, `RepoMMS`, automatic sentence/paragraph chunking with opt-out, streaming `IterChunks`, and `models/tts/README.md` with Go vs. Python `transformers` comparison).
+  - `modeltests`:
+    - Added `tts` family parity harness (`modeltests/tts_test.go`), Python reference generator (`modeltests/internal/generators/python/gen_tts.py`), and golden reference testdata for `facebook/mms-tts-eng` (`modeltests/testdata/facebook-mms-tts-eng/`), verified against PyTorch / Hugging Face `transformers` (`cosine = 1.000000` on `go` and `cuda:tf32=false`, `0.999999` on `xla:cpu`, `0.997+` on TF32 `cuda` and `xla:cuda`).
+  - `benchmarks/tts`:
+    - Added Text-to-Speech benchmark and CLI speech player (`benchmarks/tts`) defaulting to the opening three paragraphs of *Alice's Adventures in Wonderland*, reporting post-compilation wall time, audio duration, RTF / `× realtime`, and `MaxRSS`, with `-output=<file>` (including `-output=-` for stdout WAV streaming over SSH), `-audio` (zero-CGo cross-platform playback on Linux/macOS/Windows with parallelized synthesis & playback, `PULSE_SERVER`-aware `paplay` selection, and implicit `-quiet`), `-lang`, and `-seed=555`.
+  - `docs/TextToSpeech.md`, `README.md`, `benchmarks/README.md`:
+    - Added TTS architecture design & verification guide (with acronym glossary) and linked `models/tts/README.md` and `benchmarks/tts` from top-level documentation.
+
 ## v0.4.49 - 2026-12-08
 
 ## v0.4.48 - 2026-12-07

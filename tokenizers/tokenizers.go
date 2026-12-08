@@ -8,6 +8,7 @@ import (
 	"github.com/gomlx/go-huggingface/hub"
 	"github.com/gomlx/go-huggingface/tokenizers/api"
 	"github.com/gomlx/go-huggingface/tokenizers/hftokenizer"
+	"github.com/gomlx/go-huggingface/tokenizers/vits"
 	"github.com/pkg/errors"
 
 	// Blank import.
@@ -60,6 +61,8 @@ func New(repo *hub.Repo) (Tokenizer, error) {
 		toFetch = append(toFetch, "tokenizer.json")
 	} else if repo.HasFile("tokenizer.model") {
 		toFetch = append(toFetch, "tokenizer.model")
+	} else if repo.HasFile("vocab.json") {
+		toFetch = append(toFetch, "vocab.json")
 	}
 	if len(toFetch) > 0 {
 		if err := repo.FetchFiles(toFetch...); err != nil {
@@ -124,6 +127,9 @@ var (
 )
 
 func init() {
+	// Initialize VITS tokenizer class (used by MMS-TTS and other VITS checkpoints).
+	RegisterTokenizerClass("VitsTokenizer", vits.New)
+
 	// Initialize sentencepiece tokenizer classes.
 	RegisterTokenizerClass("GemmaTokenizer", hftokenizer.New)
 
