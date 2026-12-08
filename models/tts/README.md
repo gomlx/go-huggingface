@@ -156,8 +156,9 @@ echo "Bonjour le monde ! Comment allez-vous aujourd'hui ?" | go run ./tts -lang=
 | **GoMLX `xla:cpu`** (TwoBits bucketed, FP32) | 231 ms | 5.5 s | **2.4 s** | **32.1× realtime** | `0.0311` | 1.7 GiB |
 | **GoMLX `go`** (`GOEXPERIMENT=simd`, AVX-512, dynamic, FP32) | 249 ms | **211 ms** | **2.4 s** | **33.3× realtime** | `0.0301` | 1.8 GiB |
 | **PyTorch CUDA** (cuDNN FP32, NVIDIA RTX 5090) | — | ~1.0 s | 954 ms | 80.5× realtime | `0.0124` | 2.3 GiB |
-| **GoMLX `cuda`** (pure-Go CUDA, dynamic, TF32, RTX 5090) | 229 ms | **191 ms** | **364 ms** | **215.3× realtime** | `0.0046` | **1.0 GiB** |
 | **PyTorch CUDA** (cuDNN TF32, NVIDIA RTX 5090) | — | ~300 ms | 282 ms | 272.5× realtime | `0.0037` | 2.4 GiB |
+| **GoMLX `cuda:notf32`** (pure-Go CUDA, dynamic, strict FP32, RTX 5090) | 227 ms | **133 ms** | **171.9 ms** | **455.8× realtime** | `0.0022` | **849 MiB** |
+| **GoMLX `cuda`** (pure-Go CUDA, dynamic, TF32, RTX 5090) | 229 ms | **136 ms** | **110.3 ms** *(92.7 ms steady-state)* | **710.4×** *(845.1×)* realtime | `0.0014` *(`0.0012`)* | **852 MiB** |
 | **GoMLX `xla:cuda`** (TwoBits bucketed, TF32, RTX 5090) | 227 ms | 37.5 s | **107.4 ms** | **729.1× realtime** | `0.0014` | 3.4 GiB |
 
 ---

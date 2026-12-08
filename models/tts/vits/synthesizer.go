@@ -475,14 +475,21 @@ func (s *Synthesizer) getStage1Exec(textLen int) (*model.Exec, error) {
 			return nil, err
 		}
 		cfg := s.model.Config
+		dynAxes := [][]string{
+			{"batch", "text_len"},
+			{"batch", "text_len"},
+			{"batch", "text_len", ""},
+		}
 		dynShapes := []shapes.Shape{
 			shapes.MakeDynamic(dtypes.Int32, []int{shapes.DynamicDim, shapes.DynamicDim}, []string{"batch", "text_len"}),
 			shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, shapes.DynamicDim}, []string{"batch", "text_len"}),
 			shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, shapes.DynamicDim, cfg.DepthSeparableChannels}, []string{"batch", "text_len", ""}),
 		}
 		if s.hasSpeakerExec {
+			dynAxes = append(dynAxes, []string{"batch"})
 			dynShapes = append(dynShapes, shapes.MakeDynamic(dtypes.Int32, []int{shapes.DynamicDim}, []string{"batch"}))
 		}
+		exec.WithDynamicAxes(dynAxes...)
 		if _, err := exec.Compile(dynShapes...); err != nil {
 			exec.Finalize()
 			return nil, err
@@ -528,6 +535,12 @@ func (s *Synthesizer) getStage2Exec(melLen int) (*model.Exec, error) {
 			return nil, err
 		}
 		cfg := s.model.Config
+		dynAxes := [][]string{
+			{"batch", "mel_len", ""},
+			{"batch", "mel_len", ""},
+			{"batch", "mel_len", ""},
+			{"batch", "mel_len", ""},
+		}
 		dynShapes := []shapes.Shape{
 			shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, shapes.DynamicDim, cfg.FlowSize}, []string{"batch", "mel_len", ""}),
 			shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, shapes.DynamicDim, cfg.FlowSize}, []string{"batch", "mel_len", ""}),
@@ -535,8 +548,10 @@ func (s *Synthesizer) getStage2Exec(melLen int) (*model.Exec, error) {
 			shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, shapes.DynamicDim, cfg.FlowSize}, []string{"batch", "mel_len", ""}),
 		}
 		if s.hasSpeakerExec {
+			dynAxes = append(dynAxes, []string{"batch"})
 			dynShapes = append(dynShapes, shapes.MakeDynamic(dtypes.Int32, []int{shapes.DynamicDim}, []string{"batch"}))
 		}
+		exec.WithDynamicAxes(dynAxes...)
 		if _, err := exec.Compile(dynShapes...); err != nil {
 			exec.Finalize()
 			return nil, err
