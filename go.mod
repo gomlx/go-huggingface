@@ -7,8 +7,8 @@ require (
 	github.com/edsrzf/mmap-go v1.2.0
 	github.com/eliben/go-sentencepiece v0.7.0
 	github.com/gofrs/flock v0.13.0
-	github.com/gomlx/compute v0.1.43-0.20261214141208-8f724d01bb40
-	github.com/gomlx/gomlx v0.28.50-0.20261214160533-fa5f942ae4b7
+	github.com/gomlx/compute v0.1.43
+	github.com/gomlx/gomlx v0.28.50
 	github.com/google/uuid v1.6.0
 	github.com/parquet-go/parquet-go v0.29.0
 	github.com/pkg/errors v0.9.1
@@ -30,10 +30,10 @@ require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
-	github.com/gomlx/compute-cuda v0.1.8-0.20261214142334-e9b4ac9bac9a // indirect
-	github.com/gomlx/compute-onnx v0.1.44-0.20261214153659-939aa22955ac // indirect
-	github.com/gomlx/go-darwinml v0.1.21-0.20261214153744-a54a70b31fdc // indirect
-	github.com/gomlx/go-xla v0.4.43-0.20261214142405-18ea2c3ae2d5 // indirect
+	github.com/gomlx/compute-cuda v0.1.8 // indirect
+	github.com/gomlx/compute-onnx v0.1.44 // indirect
+	github.com/gomlx/go-darwinml v0.1.21 // indirect
+	github.com/gomlx/go-xla v0.4.43 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/klauspost/compress v1.18.5 // indirect
 	github.com/lucasb-eyer/go-colorful v1.3.0 // indirect
