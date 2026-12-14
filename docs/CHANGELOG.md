@@ -1,3 +1,11 @@
+## Unreleased
+
+- 2026/12/14:
+  - `models/{transformer,sam2,timestral,tts/vits}`:
+    - Added opt-in GoMLX profiling annotation scopes (`scope.PushProfileScope` / `g.PushAnnotationScope`) when `g.AnnotationsEnabled()` is true (zero overhead when disabled).
+  - `benchmarks/{embed,generate,tts}`:
+    - Wired standard GoMLX profiling CLI flags (`commandline.CreateProfileFlags()`: `-profile`, `-profile_output`, `-profile_format`, `-profile_view`, `-profile_warmup`, `-profile_steps`, `-profile_serve`) across all benchmarks (renamed legacy `:6060` HTTP pprof toggle in `benchmarks/embed` to `-pprof_http`).
+
 ## v0.4.50 - 2026-12-13
 
 ## Unreleased

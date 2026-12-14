@@ -243,6 +243,11 @@ When modifying or extending this repo, keep these specific architectural nuances
 > **NEVER COMMIT BEFORE USER REVIEW**:
 > Do **not** run `git commit` or `git push` until the user has reviewed the uncommitted changes and explicitly asked to commit them. Always leave changes in the working tree for review.
 
+### Profiling Annotations & Benchmark Flags (EXPERIMENTAL)
+
+- **Model Instrumentation (`models/{transformer,sam2,timestral,tts/vits}`)**: When GoMLX profiling annotations are enabled (`g.AnnotationsEnabled()`), model graph builders automatically push layer/block scopes (`scope.PushProfileScope(g)` / `g.PushAnnotationScope(...)`) with zero overhead when disabled.
+- **Standard CLI Profiling Flags (`benchmarks/{embed,generate,tts}`)**: All benchmarks expose GoMLX's standard `commandline.CreateProfileFlags()` (`-profile`, `-profile_output`, `-profile_format`, `-profile_view`, `-profile_warmup`, `-profile_steps`, `-profile_serve`). Note that `benchmarks/embed` moved the legacy `:6060` HTTP pprof toggle to `-pprof_http`.
+
 > [!IMPORTANT]
 > **MANDATORY FOR ALL AGENTS AND DEVELOPERS**:
 > Every time a bug is fixed, a feature is added, or an architectural improvement is made, you **MUST** add a bullet point describing the change to [`docs/CHANGELOG.md`](file:///home/janpf/Projects/gomlx/go-huggingface/docs/CHANGELOG.md).
