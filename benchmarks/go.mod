@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/gomlx/compute v0.1.42
+	github.com/gomlx/compute v0.1.43-0.20261214141208-8f724d01bb40
 	github.com/gomlx/go-huggingface v0.4.50
 	github.com/gomlx/gomlx v0.28.49
 	github.com/gomlx/onnx-gomlx v0.5.46
