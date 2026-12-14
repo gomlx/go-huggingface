@@ -19,6 +19,9 @@ import (
 // vitsLinear applies a linear projection y = x @ W + b (x shape [..., inDim], W shape [inDim, outDim]).
 func vitsLinear(scope *model.Scope, x *Node, outDim int, useBias bool) *Node {
 	g := x.Graph()
+	if g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g)()
+	}
 	inDim := x.Shape().Dimensions[x.Rank()-1]
 	dtype := x.DType()
 	w := scope.VariableWithShape("weight", shapes.Make(dtype, inDim, outDim)).NodeValue(g)
@@ -32,6 +35,9 @@ func vitsLinear(scope *model.Scope, x *Node, outDim int, useBias bool) *Node {
 // vitsLayerNorm applies LayerNormalization along the last axis matching PyTorch nn.LayerNorm.
 func vitsLayerNorm(scope *model.Scope, x *Node, eps float64) *Node {
 	g := x.Graph()
+	if g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g)()
+	}
 	dim := x.Shape().Dimensions[x.Rank()-1]
 	dtype := x.DType()
 
@@ -50,6 +56,9 @@ func vitsLayerNorm(scope *model.Scope, x *Node, eps float64) *Node {
 // vitsConv1d applies a 1D ChannelsLast convolution on x [B, T, C_in] with weight [K, C_in/groups, C_out].
 func vitsConv1d(scope *model.Scope, x *Node, outChannels, kernelSize, padLeft, padRight, dilation, groups int, useBias bool) *Node {
 	g := x.Graph()
+	if g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g)()
+	}
 	inChannels := x.Shape().Dimensions[2]
 	dtype := x.DType()
 	if groups <= 0 {

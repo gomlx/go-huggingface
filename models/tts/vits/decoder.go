@@ -17,6 +17,9 @@ import (
 // kernel [K_rev, C_in, C_out].
 func vitsConvTranspose1d(scope *model.Scope, x *Node, outChannels, kernelSize, stride, pad int) *Node {
 	g := x.Graph()
+	if g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g)()
+	}
 	inChannels := x.Shape().Dimensions[2]
 	dtype := x.DType()
 
@@ -56,6 +59,9 @@ func (m *Model) vitsHifiGanResidualBlock(scope *model.Scope, x *Node, channels, 
 func (m *Model) vitsHifiGan(scope *model.Scope, spectrogram, speakerCond *Node) *Node {
 	cfg := m.Config
 	scope = scope.In("decoder")
+	if g := spectrogram.Graph(); g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g)()
+	}
 
 	x := vitsConv1d(scope.In("conv_pre"), spectrogram, cfg.UpsampleInitialChannel, 7, 3, 3, 1, 1, true)
 	if speakerCond != nil && cfg.SpeakerEmbeddingSize > 0 {

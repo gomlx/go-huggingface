@@ -46,13 +46,25 @@ func (m *Model) SentenceEmbeddingGraph(scope *model.Scope, tokens, seqLen *graph
 			if x == nil {
 				exceptions.Panicf("pooling module found before transformer module")
 			}
-			x = m.ApplySentencePooling(x, seqLen)
+			if g := x.Graph(); g.AnnotationsEnabled() {
+				pop := g.PushAnnotationScope("sentence_transformer/pooling")
+				x = m.ApplySentencePooling(x, seqLen)
+				pop()
+			} else {
+				x = m.ApplySentencePooling(x, seqLen)
+			}
 
 		case "sentence_transformers.models.Normalize":
 			if x == nil {
 				exceptions.Panicf("normalize module found before transformer module")
 			}
-			x = normalizeEmbeddings(x)
+			if g := x.Graph(); g.AnnotationsEnabled() {
+				pop := g.PushAnnotationScope("sentence_transformer/normalize")
+				x = normalizeEmbeddings(x)
+				pop()
+			} else {
+				x = normalizeEmbeddings(x)
+			}
 
 		default:
 			fmt.Printf("Warning: unknown module type %q in sentence transformer pipeline. Ignoring.\n", mod.Type)

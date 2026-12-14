@@ -30,6 +30,7 @@ import (
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/sample"
+	"github.com/gomlx/gomlx/ui/commandline"
 	"k8s.io/klog/v2"
 )
 
@@ -1004,8 +1005,12 @@ func durationFromSec(sec float64) time.Duration {
 }
 
 func main() {
+	profFlags := commandline.CreateProfileFlags()
 	klog.InitFlags(nil)
 	flag.Parse()
+	if err := profFlags.Setup(); err != nil {
+		klog.Fatalf("Failed to configure profiling flags: %+v", err)
+	}
 
 	if *flagExample < 1 {
 		klog.Fatalf("-ex must be >= 1, got %d", *flagExample)
@@ -1042,6 +1047,7 @@ func main() {
 	}
 
 	var runner *generatorRunner
+	var profSession *commandline.ProfileSession
 	if *flagModel != "" {
 		var err error
 		runner, err = newGeneratorRunner(*flagModel)
@@ -1050,6 +1056,16 @@ func main() {
 			os.Exit(1)
 		}
 		defer runner.close()
+		profSession, err = profFlags.Start(runner.backend)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "\nFailed to start profiler: %+v\n", err)
+			os.Exit(1)
+		}
+		defer func() {
+			if err := profSession.Finish(); err != nil {
+				fmt.Fprintf(os.Stderr, "\nFailed to finish profiling: %+v\n", err)
+			}
+		}()
 	}
 
 	var ollama *ollamaRunner

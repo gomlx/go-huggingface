@@ -29,6 +29,7 @@ import (
 	"github.com/gomlx/go-huggingface/hub"
 	"github.com/gomlx/go-huggingface/models/audio"
 	"github.com/gomlx/go-huggingface/models/tts"
+	"github.com/gomlx/gomlx/ui/commandline"
 	"k8s.io/klog/v2"
 
 	_ "github.com/gomlx/gomlx/backends/default"
@@ -53,8 +54,13 @@ var (
 )
 
 func main() {
+	profFlags := commandline.CreateProfileFlags()
 	klog.InitFlags(nil)
 	flag.Parse()
+	if err := profFlags.Setup(); err != nil {
+		fmt.Fprintf(os.Stderr, "tts: invalid profiling flags: %v\n", err)
+		os.Exit(1)
+	}
 
 	explicit := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) {
@@ -134,6 +140,17 @@ func main() {
 		}
 		return call
 	}
+
+	profSession, err := profFlags.Start(backend)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tts: failed starting profiler: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() {
+		if err := profSession.Finish(); err != nil {
+			fmt.Fprintf(os.Stderr, "tts: failed finishing profiler: %v\n", err)
+		}
+	}()
 
 	// Untimed warmup pass to trigger JIT graph compilation before benchmarking.
 	var warmupDur time.Duration

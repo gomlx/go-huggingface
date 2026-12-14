@@ -31,6 +31,9 @@ import (
 
 // twoWayAttention implements the two-way multi-head attention block used in the decoder.
 func twoWayAttention(scope *model.Scope, query, key, value, attentionMask *Node, downsampleRate int, numHeads int) *Node {
+	if g := query.Graph(); g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g, "two_way_attention")()
+	}
 	hiddenSize := query.Shape().Dimensions[query.Rank()-1]
 	internalDim := hiddenSize / downsampleRate
 	headDim := internalDim / numHeads
@@ -71,6 +74,9 @@ func twoWayAttention(scope *model.Scope, query, key, value, attentionMask *Node,
 
 // Sam2MultiScaleAttention builds the multi-head attention block used in the Hiera backbone.
 func Sam2MultiScaleAttention(scope *model.Scope, hiddenStates *Node, dim, dimOut, numHeads int, queryStride []int) *Node {
+	if g := hiddenStates.Graph(); g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g, "multiscale_attention")()
+	}
 	batchSize := hiddenStates.Shape().Dimensions[0]
 	height := hiddenStates.Shape().Dimensions[1]
 	width := hiddenStates.Shape().Dimensions[2]

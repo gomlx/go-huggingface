@@ -65,8 +65,8 @@ var (
 			"Set <= 0 to embed each sentence individually (with -dynamic=true on dynamic-shape backends, no padding is used).")
 	flagParallelEmbedders = flag.Int("num_embedders", 1, "Number of parallel embedders. "+
 		"The optimal value depends on the backend and the bucket size (-bucket), for GPUs usually 1 or 2 is enough.")
-	flagProfile     = flag.Bool("profile", false, "Enable profiling.")
-	flagCPUProf     = flag.String("cpuprof", "", "Write CPU profile to file.")
+	flagPprofHTTP   = flag.Bool("pprof_http", false, "Start a net/http/pprof debug server on localhost:6060.")
+	flagCPUProf     = flag.String("cpuprof", "", "Write raw Go CPU profile to file (prefer -profile=cpu for annotated GoMLX profiles).")
 	flagWarmup      = flag.Bool("warmup", false, "Do a warmup run over the dataset first, compiling the execution graph for each new batch shape encountered.")
 	flagShapes      = flag.Bool("shapes", false, "Report the shapes of the batches encountered during the warmup run.")
 	flagDynamic     = flag.Bool("dynamic", true, "Use dynamic shapes if supported by the backend.")
@@ -91,11 +91,15 @@ func createModelStore() *model.Store {
 func main() {
 	store := createModelStore()
 	settings := commandline.CreateSettingsFlag(store, "")
+	profFlags := commandline.CreateProfileFlags()
 	klog.InitFlags(nil)
 	flag.Parse()
 	paramsSet, err := commandline.ParseSettings(store, *settings)
 	if err != nil {
 		klog.Fatalf("Failed to parse -set settings: %+v", err)
+	}
+	if err := profFlags.Setup(); err != nil {
+		klog.Fatalf("Failed to configure profiling flags: %+v", err)
 	}
 
 	fmt.Printf("- Model %q, bucket %d, parallel embedders %d, dynamic shapes %t, warmup %t, shapes %t, force_f32 %t, mmap %t\n",
@@ -116,7 +120,7 @@ func main() {
 		defer pprof.StopCPUProfile()
 	}
 
-	if *flagProfile {
+	if *flagPprofHTTP {
 		go func() {
 			klog.Info("Starting pprof server on :6060")
 			klog.Fatal(http.ListenAndServe("localhost:6060", nil))
@@ -192,12 +196,27 @@ func main() {
 	fmt.Printf("- Dataset %q, split %q: %d queries in total\n", ds.ID, *flagMSMarcoSplit, totalQueries)
 	if limit > 0 {
 		limit = min(limit, int(totalQueries))
+	} else if profFlags.IsSingleStepDeterministic() {
+		// In deterministic single-step profiling mode (-profile=ops / intra_op), bound
+		// the benchmark to a small sample so it completes quickly after profiling.
+		limit = min(64, int(totalQueries))
+		fmt.Printf("[GoMLX Profile] mode=%q: limiting MS MARCO queries to %d for single-step profiling\n", profFlags.Mode, limit)
 	}
 
 	if *flagWarmup {
 		fmt.Printf("\n--- Warmup Run ---\n")
 		runBenchmark(backend, embedExec, testBackend, testEmbedExec, tokenizer, ds, limit, int(totalQueries), unpadded, true)
 	}
+
+	profSession, err := profFlags.Start(backend)
+	if err != nil {
+		klog.Fatalf("Failed to start profiler: %+v", err)
+	}
+	defer func() {
+		if err := profSession.Finish(); err != nil {
+			klog.Fatalf("Failed to finish profiling: %+v", err)
+		}
+	}()
 
 	fmt.Printf("\n--- Benchmark Run ---\n")
 	runBenchmark(backend, embedExec, testBackend, testEmbedExec, tokenizer, ds, limit, int(totalQueries), unpadded, false)

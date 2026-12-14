@@ -23,6 +23,9 @@ import (
 func RMSNorm(scope *model.Scope, x *Node, eps float64) *Node {
 	scope = scope.In("rms_norm")
 	g := x.Graph()
+	if g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g)()
+	}
 	origDType := x.DType()
 	dim := x.Shape().Dimensions[x.Rank()-1]
 
@@ -47,6 +50,9 @@ func RMSNorm(scope *model.Scope, x *Node, eps float64) *Node {
 // ResidualBlock computes output_layer(silu(hidden_layer(x))) + residual_layer(x),
 // used by PatchRepresentation and QuantileHead.
 func ResidualBlock(scope *model.Scope, x *Node, hiddenDims, outputDims int, useBias bool) *Node {
+	if g := x.Graph(); g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g)()
+	}
 	hidden := layers.Dense(scope.In("hidden_layer"), x, useBias, hiddenDims)
 	act := activation.Swish(hidden)
 	out := layers.Dense(scope.In("output_layer"), act, useBias, outputDims)
@@ -58,6 +64,9 @@ func ResidualBlock(scope *model.Scope, x *Node, hiddenDims, outputDims int, useB
 func denseWithActivation(scope *model.Scope, input *Node, useBias bool, act activation.Type, outDim int) *Node {
 	scope = scope.In("dense")
 	g := input.Graph()
+	if g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g)()
+	}
 	reg := regularizer.FromScope(scope)
 	inputShape := input.Shape()
 	inDim := inputShape.Dimensions[inputShape.Rank()-1]
@@ -78,6 +87,9 @@ func denseWithActivation(scope *model.Scope, input *Node, useBias bool, act acti
 // Note: w12 weights are permuted from [gate; up] to [up; gate] at LoadStore time so that
 // GoMLX's fused activation.SwiGLU(w12) can be applied directly without intermediate slices.
 func FusedSwiGLU(scope *model.Scope, x *Node, hiddenDim int, useBias bool) *Node {
+	if g := x.Graph(); g.AnnotationsEnabled() {
+		defer scope.PushProfileScope(g, "swiglu")()
+	}
 	embedDim := x.Shape().Dimensions[x.Rank()-1]
 	w12 := layers.Dense(scope.In("w12"), x, useBias, 2*hiddenDim)
 	return layers.Dense(scope.In("w3"), activation.SwiGLU(w12), useBias, embedDim)
