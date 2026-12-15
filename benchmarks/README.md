@@ -81,3 +81,20 @@ echo "Hola mundo, ¿cómo estás hoy?" | go run ./tts -lang=spa -audio
 # Stream WAV over SSH to a local player (Linux pw-play shown; use -output=-):
 ssh galactica 'cd ~/Projects/gomlx/go-huggingface/benchmarks && echo "Hello over SSH!" | GOEXPERIMENT=simd GOMLX_BACKEND=go go run ./tts -output=-' | pw-play -
 ```
+
+## [`image_classification/`](./image_classification) — Image Classification Benchmark (ImageNet-21K)
+
+Streams images from [ImageNet-21K](https://huggingface.co/datasets/gmongaras/Imagenet21K) (`examples/ImageNet21K`), automatically decodes/interpolates/normalizes them in parallel via GoMLX datasets (`dataset.ParallelMapOnHost` + `dataset.Buffer`, with optional full RAM `-preload` and `-cache_dir` disk caching), runs SafeTensors (`models/image/classify`: ViT/DeiT, ResNet) or ONNX vision models, transfers `ArgMax` class IDs to host, and reports throughput (`img/s`, `ms/batch`, `ms/img`), JIT compile time, preload time, and `MaxRSS`.
+
+```bash
+cd benchmarks
+
+# SafeTensors ViT-Base with full RAM preload (zero preprocessing overhead):
+go run ./image_classification -model=google/vit-base-patch16-224 -limit=256 -batch=16 -preload
+
+# SafeTensors ResNet-50 on the pure-Go CUDA backend:
+GOMLX_BACKEND=cuda go run ./image_classification -model=microsoft/resnet-50 -limit=256 -batch=32 -preload
+
+# Disk-cached preprocessed tensors (bounded RAM for large benchmarks):
+go run ./image_classification -model=google/vit-base-patch16-224 -limit=1024 -batch=32 -cache_dir=/tmp/imagenet21k_cache
+```

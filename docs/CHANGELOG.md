@@ -1,6 +1,10 @@
 ## Unreleased
 
 - 2026/12/15:
+  - `models/image/classify`:
+    - Added HuggingFace SafeTensors image classification model support for **ViT / DeiT** (`ViTForImageClassification`, using `nn.Dense`, `nn.LayerNorm`, and `nn.FusedScaledDotProductAttention`) and **ResNet** (`ResNetForImageClassification`, with load-time Conv2d+BatchNorm2d folding), plus polymorphic `preprocessor_config.json` parsing and fast CPU RGB resizing/cropping/normalization (`PreprocessImage`).
+  - `benchmarks/image_classification`:
+    - Added ImageNet-21K image classification benchmark CLI supporting both SafeTensors (`models/image/classify`) and ONNX (`onnx-gomlx`) vision models, parallel GoMLX preprocessing (`dataset.ParallelMapOnHost` + host batching + `dataset.Buffer`), full in-memory preloading (`-preload` or `-buffer >= totalBatches` / `-buffer=-1`), streaming disk caching (`-cache_dir`) for large datasets, `ArgMax`-only device-to-host synchronization, optional `-show=N` predictions, optional `-test_backend` parity checks, and standard GoMLX profiling/settings flags.
   - `examples/ImageNet21K`:
     - Added ImageNet-21K (`gmongaras/Imagenet21K`) Parquet dataset library/demo with generated `Record` schema (`gen_schema.go`), `Record.DecodeImage()` helper, streaming `TestBrowse` sample test (reads only the first shard lazily), and `README.md`.
   - `datasets`, `cmd/generate_dataset_structs`:

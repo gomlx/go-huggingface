@@ -33,6 +33,7 @@ go-huggingface/
 ├── benchmarks/                  # Standalone Go sub-module (links onnx-gomlx without polluting root go.mod)
 │   ├── embed/                   # MS MARCO sentence embedding benchmark CLI (SafeTensors, GGUF, ONNX)
 │   ├── generate/                # Dolly 15k LLM text generation benchmark CLI (GoMLX, Ollama, teacher-forced)
+│   ├── image_classification/    # ImageNet-21K image classification benchmark CLI (SafeTensors ViT/ResNet, ONNX, RAM/disk cache)
 │   └── tts/                     # Text-to-Speech benchmark & CLI audio player (Alice in Wonderland, -audio, -output)
 ├── cmd/
 │   ├── dataset_download/        # CLI tool to inspect, download, list, and delete dataset files
@@ -63,7 +64,7 @@ go-huggingface/
 ├── models/
 │   ├── audio/                   # Pure-Go audio clip & WAV PCM16/Float32 I/O (zero GoMLX dependency)
 │   ├── gguf/                    # GGUF parser, metadata extraction & k-quant dequantization
-│   ├── image/                   # Image preprocessing graph operations (resize, normalize)
+│   ├── image/                   # Image preprocessing graph operations & SafeTensors image classification (`image/classify`: ViT/DeiT, ResNet)
 │   ├── safetensors/             # Safetensors reader, mmap integration & tensor iterators
 │   ├── sam2/                    # Segment Anything 2 (SAM2) model architecture & Segmenter API
 │   ├── timestral/               # Mistral Timestral time-series foundation model
