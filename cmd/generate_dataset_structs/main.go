@@ -58,7 +58,7 @@ func main() {
 		}
 
 		// 2. Fall back to standard datasets-server flow
-		generatedCode, err = generateFromDatasetServer(*datasetFlag, *configFlag, *splitFlag)
+		generatedCode, err = generateFromDatasetServer(*datasetFlag, *configFlag, *splitFlag, rootStruct)
 		if err != nil {
 			klog.V(2).Infof("Failed to retrieve dataset info or generate struct via datasets-server API: %+v", err)
 			klog.Infof("Attempting to automatically locate parquet files in the repository...")
@@ -110,7 +110,7 @@ func generateFromLocalParquet(path string, rootStruct string) (string, error) {
 	return datasets.GenerateGoStructFromParquet(path, rootStruct)
 }
 
-func generateFromDatasetServer(dataset string, config string, split string) (string, error) {
+func generateFromDatasetServer(dataset string, config string, split string, rootStruct string) (string, error) {
 	klog.Infof("Loading dataset %q info...", dataset)
 	ds := datasets.New(dataset)
 	info, err := ds.Info()
@@ -154,7 +154,7 @@ func generateFromDatasetServer(dataset string, config string, split string) (str
 		klog.Infof("Automatically selected split: %q", split)
 	}
 
-	return ds.GenerateGoStruct(config, split)
+	return ds.GenerateGoStructWithRoot(config, split, rootStruct)
 }
 
 func findCachedParquetFile(datasetID string, config string, split string) string {

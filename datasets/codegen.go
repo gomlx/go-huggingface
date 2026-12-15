@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parquet-go/parquet-go"
+	"github.com/parquet-go/parquet-go/deprecated"
 	"github.com/pkg/errors"
 )
 
@@ -92,7 +93,7 @@ func resolveParquetField(field parquet.Field, defs *[]StructDef) FieldDef {
 	var isList bool
 
 	if field.Leaf() {
-		goType = mapParquetTypeToGoType(field.Type().Kind())
+		goType = mapParquetTypeToGoType(field.Type())
 	} else if field.Type().LogicalType() != nil && field.Type().LogicalType().List != nil {
 		isList = true
 		subfields := field.Fields()
@@ -125,8 +126,8 @@ func resolveParquetField(field parquet.Field, defs *[]StructDef) FieldDef {
 	}
 }
 
-func mapParquetTypeToGoType(kind parquet.Kind) string {
-	switch kind {
+func mapParquetTypeToGoType(t parquet.Type) string {
+	switch t.Kind() {
 	case parquet.Boolean:
 		return "bool"
 	case parquet.Int32:
@@ -138,7 +139,13 @@ func mapParquetTypeToGoType(kind parquet.Kind) string {
 	case parquet.Double:
 		return "float64"
 	case parquet.ByteArray, parquet.FixedLenByteArray:
-		return "string"
+		if lt := t.LogicalType(); lt != nil && (lt.UTF8 != nil || lt.Json != nil || lt.Enum != nil) {
+			return "string"
+		}
+		if ct := t.ConvertedType(); ct != nil && *ct == deprecated.UTF8 {
+			return "string"
+		}
+		return "[]byte"
 	default:
 		return "any"
 	}
@@ -147,6 +154,13 @@ func mapParquetTypeToGoType(kind parquet.Kind) string {
 // GenerateGoStruct lists files for the given config and split, downloads one parquet file
 // to inspect its schema, and returns Go source code defining the structures to hold its records.
 func (d *Dataset) GenerateGoStruct(config, split string) (string, error) {
+	return d.GenerateGoStructWithRoot(config, split, "")
+}
+
+// GenerateGoStructWithRoot lists files for the given config and split, downloads one parquet file
+// to inspect its schema, and returns Go source code defining the structures to hold its records,
+// using rootStructName as the top-level struct name (or the default derived from d.ID if empty).
+func (d *Dataset) GenerateGoStructWithRoot(config, split, rootStructName string) (string, error) {
 	filesSelection, err := d.ListFiles(config, split)
 	if err != nil {
 		return "", errors.WithMessage(err, "failed to get parquet files info for dataset")
@@ -164,9 +178,11 @@ func (d *Dataset) GenerateGoStruct(config, split string) (string, error) {
 		return "", errors.New("no files downloaded")
 	}
 
-	parts := strings.Split(d.ID, "/")
-	namePart := parts[len(parts)-1]
-	rootStructName := ToCamelCase(namePart) + "Record"
+	if rootStructName == "" {
+		parts := strings.Split(d.ID, "/")
+		namePart := parts[len(parts)-1]
+		rootStructName = ToCamelCase(namePart) + "Record"
+	}
 
 	return GenerateGoStructFromParquet(downloadedPaths[0], rootStructName)
 }
