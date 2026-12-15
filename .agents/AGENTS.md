@@ -46,6 +46,7 @@ go-huggingface/
 │   └── TextToSpeech.md          # Design & architecture guide for TTS models (VITS / MMS-TTS)
 ├── examples/
 │   ├── BAAI-bge-small-en-v1.5/  # BGE Small repo constants & README
+│   ├── ImageNet21K/             # ImageNet-21K Parquet image dataset schema (`imagenet21k.Record`) & streaming test
 │   ├── dolly/                   # Dolly 15k Parquet dataset schema (`dolly.Record`)
 │   ├── gemma4-e4bit/            # Gemma 4 E4B interactive generation demo
 │   ├── kalmgemma3/              # KaLM-Gemma3 12B repo helpers & task prompts

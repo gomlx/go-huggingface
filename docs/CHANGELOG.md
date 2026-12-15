@@ -1,3 +1,12 @@
+## Unreleased
+
+- 2026/12/15:
+  - `examples/ImageNet21K`:
+    - Added ImageNet-21K (`gmongaras/Imagenet21K`) Parquet dataset library/demo with generated `Record` schema (`gen_schema.go`), `Record.DecodeImage()` helper, streaming `TestBrowse` sample test (reads only the first shard lazily), and `README.md`.
+  - `datasets`, `cmd/generate_dataset_structs`:
+    - Updated Parquet struct codegen (`datasets/codegen.go`) to distinguish raw binary `ByteArray` columns (`[]byte`, e.g., embedded PNG/JPEG bytes) from UTF-8 string columns (`string`) via Parquet logical/converted types.
+    - Added `Dataset.GenerateGoStructWithRoot` so `generate_dataset_structs -root-struct` is honored even when fetching directly via the datasets-server API without a pre-cached Parquet file.
+
 ## v0.4.51 - 2026-12-14
 
 ## Unreleased

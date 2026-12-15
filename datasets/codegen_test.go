@@ -1,9 +1,11 @@
 package datasets
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/parquet-go/parquet-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,4 +32,28 @@ func TestGenerateGoStruct(t *testing.T) {
 	// Ensure the builder included both structs precisely as formatted
 	assert.True(t, strings.Contains(generated, expected1), "Missing or mismatched MsMarcoRecord struct definition\nGenerated output:\n%s", generated)
 	assert.True(t, strings.Contains(generated, expected2), "Missing or mismatched PassagesItem struct definition\nGenerated output:\n%s", generated)
+}
+
+func TestGenerateGoStructBinaryVsString(t *testing.T) {
+	type sampleRow struct {
+		Image []byte `parquet:"image"`
+		Class string `parquet:"class"`
+		ID    string `parquet:"id"`
+	}
+
+	tmpPath := filepath.Join(t.TempDir(), "images.parquet")
+	err := parquet.WriteFile(tmpPath, []sampleRow{
+		{Image: []byte{0x89, 'P', 'N', 'G'}, Class: "cat", ID: "n001"},
+	})
+	require.NoError(t, err)
+
+	generated, err := GenerateGoStructFromParquet(tmpPath, "Record")
+	require.NoError(t, err)
+
+	expected := "type Record struct {\n" +
+		"\tImage []byte `json:\"image\" parquet:\"image\"`\n" +
+		"\tClass string `json:\"class\" parquet:\"class\"`\n" +
+		"\tID string `json:\"id\" parquet:\"id\"`\n" +
+		"}"
+	assert.Contains(t, generated, expected, "Generated output:\n%s", generated)
 }
