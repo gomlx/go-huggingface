@@ -85,18 +85,26 @@ type loadedClassifier struct {
 
 func loadClassifier(repo *hub.Repo) (*loadedClassifier, error) {
 	// Prefer SafeTensors unless -onnx_file is explicitly given or the repo has no SafeTensors.
-	useONNX := *flagONNXFile != ""
-	if !useONNX && !hasSafetensors(repo) {
-		if _, ok := findONNXFile(repo, ""); ok {
-			useONNX = true
+	// If SafeTensors loading fails (e.g., unsupported timm architecture) and the repo also provides
+	// an .onnx file, fall back to ONNX automatically.
+	var stErr error
+	if *flagONNXFile == "" && hasSafetensors(repo) {
+		stModel, err := classify.LoadModel(repo)
+		if err == nil {
+			stModel.WithMMap(*flagMMap).WithForceFloat32(*flagForceFloat32).WithApproximateGelu(*flagApproxGelu)
+			return &loadedClassifier{
+				kind:      "safetensors",
+				detail:    stModel.Config.ModelType,
+				inputSpec: stModel.InputSpec(),
+				forward:   stModel.Forward,
+				loadStore: stModel.LoadStore,
+				labelFn:   stModel.Label,
+			}, nil
 		}
+		stErr = err
 	}
 
-	if useONNX {
-		onnxFile, ok := findONNXFile(repo, *flagONNXFile)
-		if !ok {
-			return nil, fmt.Errorf("no .onnx file found in %q", repo.ID)
-		}
+	if onnxFile, ok := findONNXFile(repo, *flagONNXFile); ok {
 		oc, err := loadONNXClassifier(repo, onnxFile, *flagForceFloat32)
 		if err != nil {
 			return nil, err
@@ -113,19 +121,10 @@ func loadClassifier(repo *hub.Repo) (*loadedClassifier, error) {
 		}, nil
 	}
 
-	stModel, err := classify.LoadModel(repo)
-	if err != nil {
-		return nil, err
+	if stErr != nil {
+		return nil, stErr
 	}
-	stModel.WithMMap(*flagMMap).WithForceFloat32(*flagForceFloat32).WithApproximateGelu(*flagApproxGelu)
-	return &loadedClassifier{
-		kind:      "safetensors",
-		detail:    stModel.Config.ModelType,
-		inputSpec: stModel.InputSpec(),
-		forward:   stModel.Forward,
-		loadStore: stModel.LoadStore,
-		labelFn:   stModel.Label,
-	}, nil
+	return nil, fmt.Errorf("no supported SafeTensors or .onnx model found in %q", repo.ID)
 }
 
 func buildArgMaxExec(backend compute.Backend, store *model.Store, clf *loadedClassifier, dynamicBatch bool) (*model.Exec, error) {
@@ -357,6 +356,7 @@ func main() {
 				}
 			}
 
+			batchSize := inTensor.Shape().Dimensions[0]
 			t0 := time.Now()
 			predTensor := classifyExec.MustExec1(inTensor)
 			// Transfer ArgMax class IDs ([B] int32) to host to ensure full computation completion.
@@ -373,9 +373,9 @@ func main() {
 			}
 
 			batchLatencies = append(batchLatencies, batchDur)
-			totalImages += len(preds)
+			totalImages += batchSize
 
-			if *flagShow > 0 && shown < *flagShow {
+			if *flagShow > 0 && shown < *flagShow && len(preds) == batchSize {
 				for i, clsID := range preds {
 					if shown >= *flagShow {
 						break
@@ -496,16 +496,16 @@ func runParityCheck(primaryBackend compute.Backend, primaryStore *model.Store, c
 
 	pData := tensors.MustCopyFlatData[float32](pOut)
 	sData := tensors.MustCopyFlatData[float32](sOut)
-	numClasses := pOut.Shape().Dimensions[1]
 	batchSize := pOut.Shape().Dimensions[0]
+	perBatch := len(pData) / batchSize
 
 	var maxDiff float64
 	argMaxMatches := 0
 	for b := range batchSize {
 		pBest, sBest := 0, 0
 		pMax, sMax := float32(math.Inf(-1)), float32(math.Inf(-1))
-		base := b * numClasses
-		for c := range numClasses {
+		base := b * perBatch
+		for c := range perBatch {
 			pv, sv := pData[base+c], sData[base+c]
 			if d := math.Abs(float64(pv - sv)); d > maxDiff {
 				maxDiff = d
