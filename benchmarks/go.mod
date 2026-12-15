@@ -5,9 +5,9 @@ go 1.27
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/gomlx/compute v0.1.43
-	github.com/gomlx/go-huggingface v0.4.51
+	github.com/gomlx/go-huggingface v0.4.52-0.20261215141224-d39e1ee2775d
 	github.com/gomlx/gomlx v0.28.50
-	github.com/gomlx/onnx-gomlx v0.5.47
+	github.com/gomlx/onnx-gomlx v0.5.48-0.20261215141543-a69e2f61c33c
 	github.com/stretchr/testify v1.11.1
 	k8s.io/klog/v2 v2.140.0
 )
@@ -50,6 +50,7 @@ require (
 	github.com/twpayne/go-geom v1.6.1 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
+	golang.org/x/image v0.43.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/term v0.40.0 // indirect
 	golang.org/x/text v0.38.0 // indirect
