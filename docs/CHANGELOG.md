@@ -2,6 +2,7 @@
 
 - 2026/12/16:
   - `benchmarks/image_classification`:
+    - Added optional `-save_onnx=<path>` flag to export the compiled GoMLX classification graph as an `.onnx` model via `model/onnx.SaveToFile` (with a dynamic `batch` dimension when `-dynamic` is enabled and supported by the backend; requires `-tags=onnx` and `GOMLX_BACKEND=onnx`).
     - Called `DonateStore()` on `classifyExec` (after optional `-save_onnx` export) and on parity-check executors so backends with `PreferConstantsForVariables` (such as `"onnx"`, enabling ORT weight pre-packing, NCHWc transforms, and Conv/activation fusions) or `SharedConstants` (`"go"`) embed model weights directly as constants without extra copies.
 
 ## v0.4.52 - 2026-12-15
