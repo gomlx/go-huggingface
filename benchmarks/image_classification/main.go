@@ -268,6 +268,10 @@ func main() {
 				[]shapes.Shape{exportShape}, []string{"images"}, []string{"class_ids"})
 		})
 	}
+	// Donate weights to the inference executor so backends that prefer constant weights
+	// (such as "onnx", enabling ORT weight pre-packing and NCHWc/activation fusions) or
+	// shared backend constants (such as "go") embed weights directly without extra copies.
+	classifyExec.DonateStore()
 
 	// Determine expected number of batches so -buffer >= totalBatches or -buffer < 0 triggers preload.
 	totalBatches := *flagLimit / *flagBatchSize
@@ -418,7 +422,7 @@ func main() {
 		if preloaded == nil {
 			defer paritySample.MustFinalizeAll()
 		}
-		runParityCheck(backend, store, clf, *settings, *flagTestBackend, paritySample)
+		runParityCheck(backend, clf, *settings, *flagTestBackend, paritySample)
 	}
 
 	// Compute summary statistics.
@@ -473,13 +477,21 @@ func percentileDuration(sorted []time.Duration, p float64) time.Duration {
 	return sorted[idx]
 }
 
-func runParityCheck(primaryBackend compute.Backend, primaryStore *model.Store, clf *loadedClassifier, settingsStr, testBackendCfg string, sample *tensors.Tensor) {
+func runParityCheck(primaryBackend compute.Backend, clf *loadedClassifier, settingsStr, testBackendCfg string, sample *tensors.Tensor) {
 	fmt.Printf("\n- Parity check vs secondary backend %q (batch=%d):\n", testBackendCfg, sample.Shape().Dimensions[0])
 	secBackend, err := compute.NewWithConfig(testBackendCfg)
 	if err != nil {
 		klog.Fatalf("Failed initializing test backend %q: %+v", testBackendCfg, err)
 	}
 	defer secBackend.Finalize()
+
+	primaryStore := model.NewStore()
+	if _, err := commandline.ParseSettings(primaryStore, settingsStr); err != nil {
+		klog.Fatalf("Failed parsing -set settings for primary parity store: %+v", err)
+	}
+	if err := clf.loadStore(primaryBackend, primaryStore); err != nil {
+		klog.Fatalf("Failed loading weights on primary backend for parity check: %+v", err)
+	}
 
 	secStore := model.NewStore()
 	if _, err := commandline.ParseSettings(secStore, settingsStr); err != nil {
@@ -493,12 +505,14 @@ func runParityCheck(primaryBackend compute.Backend, primaryStore *model.Store, c
 	if err != nil {
 		klog.Fatalf("Failed creating primary logits exec: %+v", err)
 	}
+	primaryLogitsExec.DonateStore()
 	defer primaryLogitsExec.Finalize()
 
 	secLogitsExec, err := buildLogitsExec(secBackend, secStore, clf)
 	if err != nil {
 		klog.Fatalf("Failed creating secondary logits exec: %+v", err)
 	}
+	secLogitsExec.DonateStore()
 	defer secLogitsExec.Finalize()
 
 	pOut := primaryLogitsExec.MustExec1(sample)
