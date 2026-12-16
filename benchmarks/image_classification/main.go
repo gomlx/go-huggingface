@@ -66,8 +66,8 @@ var (
 		"CPU interpolation kernel for resizing: auto, bilinear, bicubic, approx.")
 	flagSize = flag.Int("size", 0,
 		"Optional override for target image height & width (0 uses the model's preprocessor_config.json / config.json).")
-	flagWarmup = flag.Bool("warmup", true,
-		"Run a warmup batch before starting the benchmark timer so JIT compilation time is reported separately.")
+	flagWarmup = flag.Int("warmup", 5,
+		"Number of warmup batches to run before starting the benchmark timer (0 disables warmup; first batch includes JIT compilation).")
 	flagShow = flag.Int("show", 0,
 		"Optional: print predicted class ID/label alongside ImageNet-21K ground-truth class for the first N images.")
 	flagForceFloat32 = flag.Bool("force_f32", false,
@@ -364,26 +364,42 @@ func main() {
 		benchDS = dataset.Buffer(batchedDS, bufSize)
 	}
 
-	// Optional warmup (compiles the execution graph before starting the benchmark timer).
-	var compileElapsed time.Duration
+	// Optional warmup (compiles the execution graph and warms thread pools/caches before starting the timer).
+	var compileElapsed, warmupElapsed time.Duration
 	var paritySample *tensors.Tensor
-	if *flagWarmup {
-		var warmupTensor *tensors.Tensor
-		if preloaded != nil && len(preloaded.batches) > 0 {
-			warmupTensor = preloaded.batches[0].tensor
+	if *flagWarmup < 0 {
+		klog.Fatalf("-warmup must be >= 0, got %d", *flagWarmup)
+	}
+	if *flagWarmup > 0 {
+		var synthWarmup *tensors.Tensor
+		if preloaded == nil || len(preloaded.batches) == 0 {
+			synthWarmup = tensors.FromShape(clf.inputSpec.BatchShape(*flagBatchSize))
+			defer synthWarmup.MustFinalizeAll()
+		}
+		warmupStart := time.Now()
+		for i := range *flagWarmup {
+			warmupTensor := synthWarmup
+			if preloaded != nil && len(preloaded.batches) > 0 {
+				warmupTensor = preloaded.batches[i%len(preloaded.batches)].tensor
+			}
+			iterStart := time.Now()
+			pred := classifyExec.MustExec1(warmupTensor)
+			_ = tensors.MustCopyFlatData[int32](pred) // Synchronize device->host.
+			pred.MustFinalizeAll()
+			if preloaded != nil {
+				_ = warmupTensor.InvalidateOnDevice()
+			}
+			if i == 0 {
+				compileElapsed = time.Since(iterStart)
+			}
+		}
+		warmupElapsed = time.Since(warmupStart)
+		if *flagWarmup == 1 {
+			fmt.Printf("- Warmup / JIT compile (batch=%d): %s\n", *flagBatchSize, compileElapsed.Round(time.Millisecond))
 		} else {
-			warmupTensor = tensors.FromShape(clf.inputSpec.BatchShape(*flagBatchSize))
-			defer warmupTensor.MustFinalizeAll()
+			fmt.Printf("- Warmup (%d batches, batch=%d): %s (first/JIT: %s)\n",
+				*flagWarmup, *flagBatchSize, warmupElapsed.Round(time.Millisecond), compileElapsed.Round(time.Millisecond))
 		}
-		start := time.Now()
-		pred := classifyExec.MustExec1(warmupTensor)
-		_ = tensors.MustCopyFlatData[int32](pred) // Synchronize device->host.
-		pred.MustFinalizeAll()
-		if preloaded != nil {
-			_ = warmupTensor.InvalidateOnDevice()
-		}
-		compileElapsed = time.Since(start)
-		fmt.Printf("- Warmup / JIT compile (batch=%d): %s\n", *flagBatchSize, compileElapsed.Round(time.Millisecond))
 	}
 
 	// Optional secondary backend parity check on the first real batch.
@@ -485,8 +501,13 @@ func main() {
 	fmt.Printf("\n=== Summary ===\n")
 	fmt.Printf("- Images classified : %d (%d batches, batch=%d, passes=%d)\n",
 		totalImages, len(batchLatencies), *flagBatchSize, *flagRepeat)
-	if compileElapsed > 0 {
-		fmt.Printf("- Warmup / compile  : %s\n", compileElapsed.Round(time.Millisecond))
+	if warmupElapsed > 0 {
+		if *flagWarmup == 1 {
+			fmt.Printf("- Warmup / compile  : %s\n", compileElapsed.Round(time.Millisecond))
+		} else {
+			fmt.Printf("- Warmup / compile  : %s (%d batches, first/JIT: %s)\n",
+				warmupElapsed.Round(time.Millisecond), *flagWarmup, compileElapsed.Round(time.Millisecond))
+		}
 	}
 	if preloadElapsed > 0 {
 		fmt.Printf("- Preload time      : %s\n", preloadElapsed.Round(time.Millisecond))
