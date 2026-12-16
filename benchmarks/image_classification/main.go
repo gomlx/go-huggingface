@@ -16,6 +16,7 @@ import (
 
 	"github.com/gomlx/compute"
 	"github.com/gomlx/compute/dtypes"
+	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support/humanize"
 	"github.com/gomlx/go-huggingface/hub"
 	"github.com/gomlx/go-huggingface/models/image/classify"
@@ -24,6 +25,7 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/dataset"
 	"github.com/gomlx/gomlx/ml/model"
+	modelonnx "github.com/gomlx/gomlx/ml/model/onnx"
 	"github.com/gomlx/gomlx/ml/train"
 	"github.com/gomlx/gomlx/ui/commandline"
 	"k8s.io/klog/v2"
@@ -72,6 +74,8 @@ var (
 		"Use dynamic batch axis if supported by the backend.")
 	flagTestBackend = flag.String("test_backend", "",
 		"Optional secondary backend config (e.g. \"go\" or \"xla:cpu\") to verify ArgMax and logit parity on the first batch.")
+	flagSaveONNX = flag.String("save_onnx", "",
+		"Optional file path to export the compiled GoMLX graph as an .onnx model (requires -tags=onnx and GOMLX_BACKEND=onnx).")
 )
 
 type loadedClassifier struct {
@@ -251,6 +255,19 @@ func main() {
 		klog.Fatalf("Failed creating classification executor: %+v", err)
 	}
 	defer classifyExec.Finalize()
+
+	if *flagSaveONNX != "" {
+		exportShape := clf.inputSpec.BatchShape(*flagBatchSize)
+		if *flagDynamic && backend.Capabilities().HasDynamicShapes() {
+			dims := slices.Clone(exportShape.Dimensions)
+			dims[0] = shapes.DynamicDim
+			exportShape = shapes.MakeDynamic(exportShape.DType, dims, []string{"batch", "", "", ""})
+		}
+		mustRunTimed(fmt.Sprintf("Saving ONNX model to %q", *flagSaveONNX), func() (any, error) {
+			return nil, modelonnx.SaveToFile(backend, classifyExec, *flagSaveONNX,
+				[]shapes.Shape{exportShape}, []string{"images"}, []string{"class_ids"})
+		})
+	}
 
 	// Determine expected number of batches so -buffer >= totalBatches or -buffer < 0 triggers preload.
 	totalBatches := *flagLimit / *flagBatchSize
