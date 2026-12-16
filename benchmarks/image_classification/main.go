@@ -348,14 +348,18 @@ func main() {
 		start := time.Now()
 		var nImgs int
 		var nBytes int64
-		preloaded, nImgs, nBytes, err = preloadBatches(batchedDS)
+		preloaded, nImgs, nBytes, err = preloadBatches(batchedDS, backend)
 		if err != nil {
 			klog.Fatalf("Failed preloading preprocessed batches: %+v", err)
 		}
 		defer preloaded.FinalizeAll()
 		preloadElapsed = time.Since(start)
-		fmt.Printf("- Preloaded %d images (%d batches, %s) in %s (%.1f img/s)\n",
-			nImgs, len(preloaded.batches), humanize.Bytes(nBytes),
+		storageNote := ""
+		if backend.HasSharedBuffers() {
+			storageNote = ", shared buffers"
+		}
+		fmt.Printf("- Preloaded %d images (%d batches, %s%s) in %s (%.1f img/s)\n",
+			nImgs, len(preloaded.batches), humanize.Bytes(nBytes), storageNote,
 			preloadElapsed.Round(time.Millisecond), float64(nImgs)/preloadElapsed.Seconds())
 		benchDS = preloaded
 	} else {

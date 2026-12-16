@@ -2,6 +2,7 @@
 
 - 2026/12/16:
   - `benchmarks/image_classification`:
+    - Materialized `-preload` batches directly into shared host/device buffers via `Tensor.MaterializeOnDevice(backend, true, 0)` when `backend.HasSharedBuffers()` is true, eliminating one-time per-batch shared-buffer allocation/copy overhead during the first timed pass (and reducing peak RSS).
     - Changed `-warmup` from a boolean flag to an integer count defaulting to `5` (cycling across preloaded batches when `-preload` is set, reporting both total warmup time and the first/JIT batch time; `0` disables warmup).
     - Added `-dtype` flag (also supported via inline `-model=<repo>:<dtype>` syntax) to select a model's data type / quantization version (`f32`, `f16`, `bf16`, `fp8`, `q8`/`quantized`, `int8`, `uint8`, `q4f16`, `q4`, `int4`, `uint4`, `bnb4`, etc., case-insensitive with common aliases). Repositories with a single loadable version still auto-select, while repositories providing multiple versions now print all recognized versions (with format, file path, and size) and exit with an error if neither `-dtype` nor `-onnx_file` is given.
     - Added optional `-save_onnx=<path>` flag to export the compiled GoMLX classification graph as an `.onnx` model via `model/onnx.SaveToFile` (with a dynamic `batch` dimension when `-dynamic` is enabled and supported by the backend; requires `-tags=onnx` and `GOMLX_BACKEND=onnx`).

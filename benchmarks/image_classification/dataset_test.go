@@ -75,7 +75,7 @@ func TestParallelPreprocessBatchAndDiskCache(t *testing.T) {
 	rawDS := &syntheticRawDataset{records: records}
 	preprocDS := newParallelPreprocessedDataset(rawDS, spec, 2)
 	batchedDS := newHostBatchDataset(preprocDS, spec, 2, true)
-	preloaded, nImgs, nBytes, err := preloadBatches(batchedDS)
+	preloaded, nImgs, nBytes, err := preloadBatches(batchedDS, nil)
 	require.NoError(t, err)
 	defer preloaded.FinalizeAll()
 

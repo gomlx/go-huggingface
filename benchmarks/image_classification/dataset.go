@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/gomlx/compute"
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/dtypes/bfloat16"
 	"github.com/gomlx/compute/dtypes/float16"
@@ -257,18 +258,33 @@ func (d *preloadedDataset) FinalizeAll() {
 	d.batches = nil
 }
 
-func preloadBatches(ds train.Dataset) (*preloadedDataset, int, int64, error) {
+// preloadBatches materializes all batches of ds into memory before the benchmark timer starts.
+// When backend supports shared host/device buffers (backend.HasSharedBuffers()), each batch is
+// promoted to a shared buffer up front so the first timed pass does not pay one-time shared-buffer
+// allocation and copy overhead inside inference timing.
+func preloadBatches(ds train.Dataset, backend compute.Backend) (*preloadedDataset, int, int64, error) {
+	useShared := backend != nil && backend.HasSharedBuffers()
 	var batches []preloadedBatch
 	totalImages := 0
 	var totalBytes int64
+	cleanup := func() {
+		for _, pb := range batches {
+			pb.tensor.MustFinalizeAll()
+		}
+	}
 	for b, err := range ds.Iter() {
 		if err != nil {
-			for _, pb := range batches {
-				pb.tensor.MustFinalizeAll()
-			}
+			cleanup()
 			return nil, 0, 0, err
 		}
 		t := b.Inputs[0]
+		if useShared {
+			if err := t.MaterializeOnDevice(backend, true, 0); err != nil {
+				t.MustFinalizeAll()
+				cleanup()
+				return nil, 0, 0, fmt.Errorf("failed materializing preloaded batch on shared buffer: %w", err)
+			}
+		}
 		metas, _ := b.Spec.([]SampleMeta)
 		batches = append(batches, preloadedBatch{tensor: t, metas: metas})
 		totalImages += t.Shape().Dimensions[0]
