@@ -2,6 +2,7 @@
 
 - 2026/12/16:
   - `benchmarks/image_classification`:
+    - Added `-dtype` flag (also supported via inline `-model=<repo>:<dtype>` syntax) to select a model's data type / quantization version (`f32`, `f16`, `bf16`, `fp8`, `q8`/`quantized`, `int8`, `uint8`, `q4f16`, `q4`, `int4`, `uint4`, `bnb4`, etc., case-insensitive with common aliases). Repositories with a single loadable version still auto-select, while repositories providing multiple versions now print all recognized versions (with format, file path, and size) and exit with an error if neither `-dtype` nor `-onnx_file` is given.
     - Added optional `-save_onnx=<path>` flag to export the compiled GoMLX classification graph as an `.onnx` model via `model/onnx.SaveToFile` (with a dynamic `batch` dimension when `-dynamic` is enabled and supported by the backend; requires `-tags=onnx` and `GOMLX_BACKEND=onnx`).
     - Called `DonateStore()` on `classifyExec` (after optional `-save_onnx` export) and on parity-check executors so backends with `PreferConstantsForVariables` (such as `"onnx"`, enabling ORT weight pre-packing, NCHWc transforms, and Conv/activation fusions) or `SharedConstants` (`"go"`) embed model weights directly as constants without extra copies.
 

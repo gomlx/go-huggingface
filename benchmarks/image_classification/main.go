@@ -33,10 +33,16 @@ import (
 
 var (
 	flagModel = flag.String("model", "google/vit-base-patch16-224",
-		"HuggingFace image classification model repo (SafeTensors ViT/DeiT/ResNet or ONNX). "+
-			"Examples: \"google/vit-base-patch16-224\", \"microsoft/resnet-50\", \"google/vit-large-patch16-224\".")
+		"HuggingFace image classification model repo (SafeTensors ViT/DeiT/ResNet or ONNX), optionally with @<revision> and/or :<dtype>. "+
+			"Examples: \"google/vit-base-patch16-224\", \"microsoft/resnet-50\", \"Xenova/convnext-tiny-224:f16\".")
+	flagDType = flag.String("dtype", "",
+		"Model data type / quantization version to load (e.g. f32, f16, bf16, q8, int8, uint8, q4, q4f16, bnb4). "+
+			"Case-insensitive with common aliases (fp32/float32, fp16/float16, bfloat16, quantized->q8). "+
+			"Can also be passed via -model=<repo>:<dtype>. "+
+			"When a repository provides multiple data type versions and neither -dtype nor -onnx_file is set, "+
+			"the recognized versions are printed and the program exits with an error.")
 	flagONNXFile = flag.String("onnx_file", "",
-		"Optional path to a specific .onnx file inside the repo (forces ONNX mode even if SafeTensors exist).")
+		"Optional path to a specific .onnx file inside the repo (forces ONNX mode even if SafeTensors exist; mutually exclusive with -dtype).")
 	flagLimit = flag.Int("limit", 256,
 		"Number of ImageNet-21K images to process. Keep modest (e.g. <= 1500) to avoid downloading extra ~700MB Parquet shards.")
 	flagBatchSize = flag.Int("batch", 16,
@@ -80,6 +86,7 @@ var (
 
 type loadedClassifier struct {
 	kind      string // "safetensors" or "onnx"
+	dtype     string // canonical dtype version selected (e.g. "f32", "f16", "q4", ...)
 	detail    string
 	inputSpec classify.InputSpec
 	forward   func(scope *model.Scope, images *graph.Node) *graph.Node
@@ -87,35 +94,36 @@ type loadedClassifier struct {
 	labelFn   func(classID int) string
 }
 
-func loadClassifier(repo *hub.Repo) (*loadedClassifier, error) {
-	// Prefer SafeTensors unless -onnx_file is explicitly given or the repo has no SafeTensors.
-	// If SafeTensors loading fails (e.g., unsupported timm architecture) and the repo also provides
-	// an .onnx file, fall back to ONNX automatically.
-	var stErr error
-	if *flagONNXFile == "" && hasSafetensors(repo) {
-		stModel, err := classify.LoadModel(repo)
-		if err == nil {
-			stModel.WithMMap(*flagMMap).WithForceFloat32(*flagForceFloat32).WithApproximateGelu(*flagApproxGelu)
-			return &loadedClassifier{
-				kind:      "safetensors",
-				detail:    stModel.Config.ModelType,
-				inputSpec: stModel.InputSpec(),
-				forward:   stModel.Forward,
-				loadStore: stModel.LoadStore,
-				labelFn:   stModel.Label,
-			}, nil
+func loadClassifierFromVariant(repo *hub.Repo, v modelVariant) (*loadedClassifier, error) {
+	switch v.kind {
+	case "safetensors":
+		stModel := v.stModel
+		if stModel == nil {
+			var err error
+			stModel, err = classify.LoadModel(repo)
+			if err != nil {
+				return nil, err
+			}
 		}
-		stErr = err
-	}
-
-	if onnxFile, ok := findONNXFile(repo, *flagONNXFile); ok {
-		oc, err := loadONNXClassifier(repo, onnxFile, *flagForceFloat32)
+		stModel.WithMMap(*flagMMap).WithForceFloat32(*flagForceFloat32).WithApproximateGelu(*flagApproxGelu)
+		return &loadedClassifier{
+			kind:      "safetensors",
+			dtype:     v.dtype,
+			detail:    stModel.Config.ModelType,
+			inputSpec: stModel.InputSpec(),
+			forward:   stModel.Forward,
+			loadStore: stModel.LoadStore,
+			labelFn:   stModel.Label,
+		}, nil
+	case "onnx":
+		oc, err := loadONNXClassifier(repo, v.file, *flagForceFloat32)
 		if err != nil {
 			return nil, err
 		}
 		return &loadedClassifier{
 			kind:      "onnx",
-			detail:    onnxFile,
+			dtype:     v.dtype,
+			detail:    v.file,
 			inputSpec: oc.inputSpec,
 			forward:   oc.Forward,
 			loadStore: func(_ compute.Backend, store *model.Store) error {
@@ -123,12 +131,9 @@ func loadClassifier(repo *hub.Repo) (*loadedClassifier, error) {
 			},
 			labelFn: oc.Label,
 		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported model variant kind %q", v.kind)
 	}
-
-	if stErr != nil {
-		return nil, stErr
-	}
-	return nil, fmt.Errorf("no supported SafeTensors or .onnx model found in %q", repo.ID)
 }
 
 func buildArgMaxExec(backend compute.Backend, store *model.Store, clf *loadedClassifier, dynamicBatch bool) (*model.Exec, error) {
@@ -219,12 +224,44 @@ func main() {
 	}
 
 	repo := hub.New(*flagModel)
+	requestedDType, err := resolveRequestedDType(*flagDType, repo.Variant(), *flagONNXFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	if err := repo.DownloadInfo(false); err != nil {
 		klog.Fatalf("Failed to load repo info for %q: %+v", *flagModel, err)
 	}
 
+	var selectedVariant modelVariant
+	if *flagONNXFile != "" {
+		tag, explicit := parseONNXFileDType(*flagONNXFile)
+		if !explicit {
+			tag = "f32"
+		} else if tag == "quantized" {
+			tag = "q8"
+		}
+		selectedVariant = modelVariant{
+			dtype:  tag,
+			kind:   "onnx",
+			detail: *flagONNXFile,
+			file:   *flagONNXFile,
+		}
+	} else {
+		variants, err := discoverModelVariants(repo)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		selectedVariant, err = selectModelVariant(repo.ID, variants, requestedDType)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
 	clf := mustRunTimed("Loading model configuration", func() (*loadedClassifier, error) {
-		return loadClassifier(repo)
+		return loadClassifierFromVariant(repo, selectedVariant)
 	})
 
 	// Apply CLI preprocessing overrides.
@@ -243,7 +280,7 @@ func main() {
 	defer backend.Finalize()
 
 	fmt.Printf("- Backend: %s\n", backend.Description())
-	fmt.Printf("- Format: %s (%s)\n", clf.kind, clf.detail)
+	fmt.Printf("- Format: %s (%s, dtype=%s)\n", clf.kind, clf.detail, clf.dtype)
 
 	mustRunTimed("Loading model weights", func() (any, error) {
 		return nil, clf.loadStore(backend, store)

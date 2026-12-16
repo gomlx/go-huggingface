@@ -17,47 +17,6 @@ import (
 	"github.com/gomlx/onnx-gomlx/onnx/parser"
 )
 
-// hasSafetensors reports whether repo contains any .safetensors file.
-func hasSafetensors(repo *hub.Repo) bool {
-	for fileName, err := range repo.IterFileNames() {
-		if err != nil {
-			return false
-		}
-		if strings.HasSuffix(fileName, ".safetensors") {
-			return true
-		}
-	}
-	return false
-}
-
-// findONNXFile locates an ONNX model file in repo, preferring explicitFile if given,
-// then model.onnx, onnx/model.onnx, or the first .onnx file found.
-func findONNXFile(repo *hub.Repo, explicitFile string) (string, bool) {
-	if explicitFile != "" {
-		return explicitFile, true
-	}
-	var allONNX []string
-	for fileName, err := range repo.IterFileNames() {
-		if err != nil {
-			return "", false
-		}
-		if strings.HasSuffix(fileName, ".onnx") {
-			allONNX = append(allONNX, fileName)
-		}
-	}
-	if len(allONNX) == 0 {
-		return "", false
-	}
-	for _, preferred := range []string{"model.onnx", "onnx/model.onnx"} {
-		for _, f := range allONNX {
-			if f == preferred {
-				return f, true
-			}
-		}
-	}
-	return allONNX[0], true
-}
-
 // loadedONNXClassifier wraps an ONNX image classification model with its auto-detected
 // InputSpec and optional id2label map.
 type loadedONNXClassifier struct {
