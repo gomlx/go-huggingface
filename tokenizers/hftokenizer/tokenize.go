@@ -36,6 +36,14 @@ func (t *Tokenizer) tokenizeWordWithSpans(word wordWithOffset) ([]int, []api.Tok
 		return t.bpeTokenizeWithSpans(word)
 	case "Unigram":
 		return t.unigramTokenizeWithSpans(word)
+	case "WordLevel":
+		if id, ok := t.tokenizer.Model.Vocab[word.text]; ok {
+			return []int{id}, []api.TokenSpan{{Start: word.start, End: word.end}}
+		}
+		if t.unkID >= 0 {
+			return []int{t.unkID}, []api.TokenSpan{{Start: word.start, End: word.end}}
+		}
+		return nil, nil
 	default:
 		// Fallback: try to find word in vocab
 		if id, ok := t.tokenizer.Model.Vocab[word.text]; ok {
@@ -73,28 +81,30 @@ func (t *Tokenizer) wordPieceTokenizeWithSpans(word wordWithOffset) ([]int, []ap
 
 	var ids []int
 	var offsets []api.TokenSpan
-	runes := []rune(text)
+	// Record the starting byte offset of each rune in text, plus len(text) as a sentinel.
+	runeOffsets := make([]int, 0, len(text)+1)
+	for bytePos := range text {
+		runeOffsets = append(runeOffsets, bytePos)
+	}
+	runeOffsets = append(runeOffsets, len(text))
+
 	start := 0
-	charLen := len(runes)
+	charLen := len(runeOffsets) - 1
 
 	for start < charLen {
 		end := charLen
 		found := false
 
 		for start < end {
-			substr := string(runes[start:end])
+			startByte := runeOffsets[start]
+			endByte := runeOffsets[end]
+			substr := text[startByte:endByte]
 			if start > 0 {
 				substr = prefix + substr
 			}
 
 			if id, ok := t.tokenizer.Model.Vocab[substr]; ok {
 				ids = append(ids, id)
-
-				// Calculate character offsets for this subword
-				// Map from rune position to byte position within the word
-				startByte := len(string(runes[:start]))
-				endByte := len(string(runes[:end]))
-
 				offsets = append(offsets, word.spanForSubword(startByte, endByte))
 				found = true
 				break
@@ -121,21 +131,22 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 		return nil, nil
 	}
 
-	// Convert word to list of symbols with their character positions (rune indices)
+	// Convert word to list of symbols with their byte positions within word.text.
 	type symbolWithPos struct {
-		text  string
-		start int // rune position in word
-		end   int // rune position in word
+		text      string
+		startByte int
+		endByte   int
 	}
 
-	runes := []rune(text)
-	symbols := make([]symbolWithPos, len(runes))
-	for i, r := range runes {
-		symbols[i] = symbolWithPos{
-			text:  string(r),
-			start: i,
-			end:   i + 1,
-		}
+	symbols := make([]symbolWithPos, 0, len(text))
+	for bytePos := 0; bytePos < len(text); {
+		_, size := utf8.DecodeRuneInString(text[bytePos:])
+		symbols = append(symbols, symbolWithPos{
+			text:      text[bytePos : bytePos+size],
+			startByte: bytePos,
+			endByte:   bytePos + size,
+		})
+		bytePos += size
 	}
 
 	// Add end-of-word suffix if configured
@@ -177,9 +188,9 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 		newSymbols := make([]symbolWithPos, 0, len(symbols)-1)
 		newSymbols = append(newSymbols, symbols[:bestIdx]...)
 		newSymbols = append(newSymbols, symbolWithPos{
-			text:  merged,
-			start: symbols[bestIdx].start,
-			end:   symbols[bestIdx+1].end,
+			text:      merged,
+			startByte: symbols[bestIdx].startByte,
+			endByte:   symbols[bestIdx+1].endByte,
 		})
 		newSymbols = append(newSymbols, symbols[bestIdx+2:]...)
 		symbols = newSymbols
@@ -198,11 +209,7 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 			continue
 		}
 
-		// Calculate offsets - map from rune position to byte position
-		startByte := len(string(runes[:sym.start]))
-		endByte := len(string(runes[:sym.end]))
-
-		offsets = append(offsets, word.spanForSubword(startByte, endByte))
+		offsets = append(offsets, word.spanForSubword(sym.startByte, sym.endByte))
 	}
 
 	return ids, offsets

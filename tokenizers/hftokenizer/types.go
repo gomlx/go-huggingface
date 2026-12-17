@@ -119,7 +119,7 @@ type Decoder struct {
 	Cleanup       *bool          `json:"cleanup"`
 }
 
-// Model represents the tokenizer model (WordPiece, BPE, or Unigram).
+// Model represents the tokenizer model (WordPiece, BPE, Unigram, or WordLevel).
 type Model struct {
 	Type                    string         `json:"type"`
 	Vocab                   map[string]int `json:"-"` // Custom unmarshaling handles both map and array formats

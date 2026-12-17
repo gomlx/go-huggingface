@@ -608,6 +608,21 @@ func TestWordPiece_Decode(t *testing.T) {
 			input: []int{3, 4},
 			want:  "testing",
 		},
+		{
+			name:  "leading continuation subword keeps prefix",
+			input: []int{4},
+			want:  "##ing",
+		},
+		{
+			name:  "consecutive continuation subwords keep first prefix only",
+			input: []int{4, 5},
+			want:  "##inged",
+		},
+		{
+			name:  "leading continuation subword followed by regular word",
+			input: []int{4, 1},
+			want:  "##ing hello",
+		},
 	}
 
 	for _, tt := range tests {
@@ -1481,6 +1496,209 @@ func TestResolveSpecialTokens_ConfigInAddedTokensAndNonSpecialMask(t *testing.T)
 	if err != nil || maskID != 4 {
 		t.Errorf("SpecialTokenID(TokMask) = (%d, %v), want (4, nil)", maskID, err)
 	}
+}
+
+func TestDefaultDecode_NullDecoder(t *testing.T) {
+	// Matches HuggingFace tokenizers: when "decoder" is null, tokens are joined
+	// with spaces without stripping continuing_subword_prefix ("##").
+	rawJSON := []byte(`{
+		"version": "1.0",
+		"decoder": null,
+		"model": {
+			"type": "WordPiece",
+			"unk_token": "[UNK]",
+			"continuing_subword_prefix": "##",
+			"max_input_chars_per_word": 100,
+			"vocab": {
+				"[UNK]": 0,
+				"hello": 1,
+				"world": 2,
+				"test": 3,
+				"##ing": 4
+			}
+		}
+	}`)
+	tok, err := NewFromContent(nil, rawJSON)
+	if err != nil {
+		t.Fatalf("NewFromContent failed: %v", err)
+	}
+	tests := []struct {
+		name  string
+		input []int
+		want  string
+	}{
+		{"regular words", []int{1, 2}, "hello world"},
+		{"word plus subword keeps prefix and space", []int{3, 4}, "test ##ing"},
+		{"leading subword keeps prefix", []int{4}, "##ing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tok.Decode(tt.input); got != tt.want {
+				t.Errorf("Decode(%v) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestModelTypeInferenceAndValidation(t *testing.T) {
+	t.Run("WordPiece without type field", func(t *testing.T) {
+		// Older tokenizer.json files (e.g., google-bert/bert-base-uncased,
+		// distilbert/distilbert-base-uncased) omit model.type.
+		rawJSON := []byte(`{
+			"version": "1.0",
+			"pre_tokenizer": {"type": "BertPreTokenizer"},
+			"decoder": {"type": "WordPiece", "prefix": "##"},
+			"model": {
+				"unk_token": "[UNK]",
+				"continuing_subword_prefix": "##",
+				"max_input_chars_per_word": 100,
+				"vocab": {
+					"[UNK]": 100,
+					"token": 19204,
+					"##ization": 3989
+				}
+			}
+		}`)
+		tok, err := NewFromContent(nil, rawJSON)
+		if err != nil {
+			t.Fatalf("NewFromContent failed: %v", err)
+		}
+		if got := tok.GetTokenizerType(); got != "WordPiece" {
+			t.Errorf("GetTokenizerType() = %q, want %q", got, "WordPiece")
+		}
+		if got := tok.Encode("tokenization"); !intSliceEqual(got, []int{19204, 3989}) {
+			t.Errorf("Encode(\"tokenization\") = %v, want [19204 3989]", got)
+		}
+	})
+
+	t.Run("BPE without type field", func(t *testing.T) {
+		// Older GPT-2 / distilgpt2 tokenizer.json files omit model.type.
+		rawJSON := []byte(`{
+			"version": "1.0",
+			"pre_tokenizer": {"type": "WhitespaceSplit"},
+			"model": {
+				"dropout": null,
+				"unk_token": null,
+				"continuing_subword_prefix": null,
+				"end_of_word_suffix": null,
+				"fuse_unk": false,
+				"vocab": {"h": 0, "i": 1, "hi": 2},
+				"merges": ["h i"]
+			}
+		}`)
+		tok, err := NewFromContent(nil, rawJSON)
+		if err != nil {
+			t.Fatalf("NewFromContent failed: %v", err)
+		}
+		if got := tok.GetTokenizerType(); got != "BPE" {
+			t.Errorf("GetTokenizerType() = %q, want %q", got, "BPE")
+		}
+		if got := tok.Encode("hi"); !intSliceEqual(got, []int{2}) {
+			t.Errorf("Encode(\"hi\") = %v, want [2]", got)
+		}
+	})
+
+	t.Run("BPE without type field and empty merges", func(t *testing.T) {
+		rawJSON := []byte(`{
+			"version": "1.0",
+			"model": {
+				"vocab": {"a": 0, "b": 1},
+				"merges": []
+			}
+		}`)
+		tok, err := NewFromContent(nil, rawJSON)
+		if err != nil {
+			t.Fatalf("NewFromContent failed: %v", err)
+		}
+		if got := tok.GetTokenizerType(); got != "BPE" {
+			t.Errorf("GetTokenizerType() = %q, want %q", got, "BPE")
+		}
+	})
+
+	t.Run("Unigram without type field", func(t *testing.T) {
+		rawJSON := []byte(`{
+			"version": "1.0",
+			"model": {
+				"unk_id": 0,
+				"vocab": [["<unk>", 0.0], ["a", -1.0], ["b", -1.0], ["ab", -0.5]]
+			}
+		}`)
+		tok, err := NewFromContent(nil, rawJSON)
+		if err != nil {
+			t.Fatalf("NewFromContent failed: %v", err)
+		}
+		if got := tok.GetTokenizerType(); got != "Unigram" {
+			t.Errorf("GetTokenizerType() = %q, want %q", got, "Unigram")
+		}
+		if got := tok.Encode("ab"); !intSliceEqual(got, []int{3}) {
+			t.Errorf("Encode(\"ab\") = %v, want [3]", got)
+		}
+	})
+
+	t.Run("WordLevel without type field", func(t *testing.T) {
+		rawJSON := []byte(`{
+			"version": "1.0",
+			"model": {
+				"unk_token": "[UNK]",
+				"vocab": {"[UNK]": 0, "hello": 1}
+			}
+		}`)
+		tok, err := NewFromContent(nil, rawJSON)
+		if err != nil {
+			t.Fatalf("NewFromContent failed: %v", err)
+		}
+		if got := tok.GetTokenizerType(); got != "WordLevel" {
+			t.Errorf("GetTokenizerType() = %q, want %q", got, "WordLevel")
+		}
+		if got := tok.Encode("hello unknown"); !intSliceEqual(got, []int{1, 0}) {
+			t.Errorf("Encode(\"hello unknown\") = %v, want [1 0]", got)
+		}
+	})
+
+	t.Run("Explicit WordLevel", func(t *testing.T) {
+		rawJSON := []byte(`{
+			"version": "1.0",
+			"model": {
+				"type": "WordLevel",
+				"unk_token": "[UNK]",
+				"vocab": {"[UNK]": 0, "hello": 1}
+			}
+		}`)
+		tok, err := NewFromContent(nil, rawJSON)
+		if err != nil {
+			t.Fatalf("NewFromContent failed: %v", err)
+		}
+		if got := tok.Encode("hello world"); !intSliceEqual(got, []int{1, 0}) {
+			t.Errorf("Encode(\"hello world\") = %v, want [1 0]", got)
+		}
+	})
+
+	t.Run("Unknown explicit model type returns error", func(t *testing.T) {
+		rawJSON := []byte(`{
+			"version": "1.0",
+			"model": {
+				"type": "BogusModel",
+				"vocab": {"a": 0}
+			}
+		}`)
+		if _, err := NewFromContent(nil, rawJSON); err == nil {
+			t.Fatal("expected error for unsupported model type, got nil")
+		}
+	})
+
+	t.Run("Uninferrable missing model type returns error", func(t *testing.T) {
+		// Neither merges nor unk_token nor array vocab (also verifies merges: null is not treated as BPE).
+		rawJSON := []byte(`{
+			"version": "1.0",
+			"model": {
+				"vocab": {"a": 0, "b": 1},
+				"merges": null
+			}
+		}`)
+		if _, err := NewFromContent(nil, rawJSON); err == nil {
+			t.Fatal("expected error for uninferrable missing model type, got nil")
+		}
+	})
 }
 
 func BenchmarkEncode_LongText(b *testing.B) {

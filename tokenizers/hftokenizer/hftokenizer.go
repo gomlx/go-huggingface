@@ -6,6 +6,7 @@
 package hftokenizer
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"sort"
@@ -17,9 +18,12 @@ import (
 	"github.com/pkg/errors"
 )
 
-// UnmarshalJSON implements custom unmarshaling to handle both vocab and merges formats:
+// UnmarshalJSON implements custom unmarshaling to handle both vocab and merges formats,
+// and infers Model.Type when the "type" field is omitted (matching HuggingFace tokenizers'
+// untagged Model deserialization for older tokenizer.json files such as bert-base-uncased,
+// distilbert-base-uncased, and distilgpt2):
 // Vocab formats:
-//  1. Object format: {"token": id, ...} (WordPiece, BPE)
+//  1. Object format: {"token": id, ...} (WordPiece, BPE, WordLevel)
 //  2. Array format: [["token", score], ...] (Unigram) - ID is the array index
 //
 // Merges formats:
@@ -30,8 +34,11 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	type ModelAlias Model
 	type ModelWithRawFields struct {
 		ModelAlias
-		Vocab  json.RawMessage `json:"vocab"`
-		Merges json.RawMessage `json:"merges"`
+		Vocab                   json.RawMessage `json:"vocab"`
+		Merges                  json.RawMessage `json:"merges"`
+		UnkToken                *string         `json:"unk_token"`
+		ContinuingSubwordPrefix *string         `json:"continuing_subword_prefix"`
+		MaxInputCharsPerWord    *int            `json:"max_input_chars_per_word"`
 	}
 
 	var raw ModelWithRawFields
@@ -41,20 +48,33 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 
 	// Copy all fields except Vocab and Merges
 	*m = Model(raw.ModelAlias)
+	if raw.UnkToken != nil {
+		m.UnkToken = *raw.UnkToken
+	}
+	if raw.ContinuingSubwordPrefix != nil {
+		m.ContinuingSubwordPrefix = *raw.ContinuingSubwordPrefix
+	}
+	if raw.MaxInputCharsPerWord != nil {
+		m.MaxInputCharsPerWord = *raw.MaxInputCharsPerWord
+	}
 	m.Merges = nil // Clear since we'll handle it separately
 
+	vocabIsMap := false
+	vocabIsArray := false
+
 	// Handle Vocab which can be either map or array
-	if len(raw.Vocab) > 0 {
+	if trimmedVocab := bytes.TrimSpace(raw.Vocab); len(trimmedVocab) > 0 && string(trimmedVocab) != "null" {
 		// Try to unmarshal as map first (most common format)
 		var vocabMap map[string]int
-		if err := json.Unmarshal(raw.Vocab, &vocabMap); err == nil {
+		if err := json.Unmarshal(trimmedVocab, &vocabMap); err == nil {
 			m.Vocab = vocabMap
+			vocabIsMap = true
 		} else {
 			// Try array format: [["token", score], ...] (Unigram models)
 			// For Unigram, the second element is a score (log probability), not an ID.
 			// The token's ID is its index/position in the array.
 			var vocabArray [][]interface{}
-			if err := json.Unmarshal(raw.Vocab, &vocabArray); err == nil {
+			if err := json.Unmarshal(trimmedVocab, &vocabArray); err == nil {
 				m.Vocab = make(map[string]int, len(vocabArray))
 				m.Scores = make([]float64, len(vocabArray))
 				for idx, pair := range vocabArray {
@@ -69,6 +89,7 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 						m.Scores[idx], _ = pair[1].(float64)
 					}
 				}
+				vocabIsArray = true
 			} else {
 				m.Vocab = make(map[string]int)
 			}
@@ -77,16 +98,19 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 		m.Vocab = make(map[string]int)
 	}
 
+	hasMerges := false
+
 	// Handle Merges which can be array of strings or array of arrays
-	if len(raw.Merges) > 0 {
+	if trimmedMerges := bytes.TrimSpace(raw.Merges); len(trimmedMerges) > 0 && string(trimmedMerges) != "null" {
 		// Try array of strings first (standard format): ["a b", "c d", ...]
 		var mergesStrings []string
-		if err := json.Unmarshal(raw.Merges, &mergesStrings); err == nil {
+		if err := json.Unmarshal(trimmedMerges, &mergesStrings); err == nil {
 			m.Merges = mergesStrings
+			hasMerges = true
 		} else {
 			// Try array of arrays: [["a", "b"], ["c", "d"], ...]
 			var mergesArrays [][]string
-			if err := json.Unmarshal(raw.Merges, &mergesArrays); err == nil {
+			if err := json.Unmarshal(trimmedMerges, &mergesArrays); err == nil {
 				m.Merges = make([]string, len(mergesArrays))
 				for i, pair := range mergesArrays {
 					if len(pair) == 2 {
@@ -94,7 +118,26 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 						m.Merges[i] = pair[0] + " " + pair[1]
 					}
 				}
+				hasMerges = true
 			}
+		}
+	}
+
+	// Infer model type when "type" is omitted, mirroring HuggingFace tokenizers' ModelUntagged enum:
+	//   - BPE:       map vocab + merges array (even if empty)
+	//   - WordPiece: map vocab + unk_token + continuing_subword_prefix + max_input_chars_per_word
+	//   - WordLevel: map vocab + unk_token
+	//   - Unigram:   array vocab [["token", score], ...]
+	if m.Type == "" {
+		switch {
+		case vocabIsMap && hasMerges:
+			m.Type = "BPE"
+		case vocabIsMap && raw.UnkToken != nil && raw.ContinuingSubwordPrefix != nil && raw.MaxInputCharsPerWord != nil:
+			m.Type = "WordPiece"
+		case vocabIsMap && raw.UnkToken != nil:
+			m.Type = "WordLevel"
+		case vocabIsArray:
+			m.Type = "Unigram"
 		}
 	}
 
@@ -139,6 +182,13 @@ func NewFromContent(config *api.Config, content []byte) (*Tokenizer, error) {
 func NewFromStruct(config *api.Config, tj *TokenizerJSON) (*Tokenizer, error) {
 	if tj == nil {
 		return nil, errors.New("hftokenizer: TokenizerJSON is nil")
+	}
+	switch tj.Model.Type {
+	case "WordPiece", "BPE", "Unigram", "WordLevel":
+	case "":
+		return nil, errors.New("hftokenizer: missing model type (could not infer WordPiece, BPE, Unigram, or WordLevel from model fields)")
+	default:
+		return nil, errors.Errorf("hftokenizer: unsupported model type %q", tj.Model.Type)
 	}
 	err := compileDecoderRegex(tj.Decoder)
 	if err != nil {

@@ -120,10 +120,7 @@ func bertPreTokenizeWithOffsets(text string, normOffsets []int) []wordWithOffset
 	var words []wordWithOffset
 	currentStart := -1
 
-	runes := []rune(text)
-	for i, r := range runes {
-		bytePos := len(string(runes[:i]))
-
+	for bytePos, r := range text {
 		if isWhitespace(r) {
 			if currentStart != -1 {
 				words = append(words, makeWord(text, normOffsets, currentStart, bytePos))
@@ -135,7 +132,7 @@ func bertPreTokenizeWithOffsets(text string, normOffsets []int) []wordWithOffset
 				currentStart = -1
 			}
 			// Add punctuation as its own token
-			runeLen := len(string(r))
+			runeLen := utf8.RuneLen(r)
 			words = append(words, makeWord(text, normOffsets, bytePos, bytePos+runeLen))
 		} else {
 			if currentStart == -1 {
@@ -156,17 +153,14 @@ func punctuationPreTokenizeWithOffsets(text string, normOffsets []int) []wordWit
 	var words []wordWithOffset
 	currentStart := -1
 
-	runes := []rune(text)
-	for i, r := range runes {
-		bytePos := len(string(runes[:i]))
-
+	for bytePos, r := range text {
 		if isPunctuation(r) {
 			if currentStart != -1 {
 				words = append(words, makeWord(text, normOffsets, currentStart, bytePos))
 				currentStart = -1
 			}
 			// Add punctuation as its own token
-			runeLen := len(string(r))
+			runeLen := utf8.RuneLen(r)
 			words = append(words, makeWord(text, normOffsets, bytePos, bytePos+runeLen))
 		} else {
 			if currentStart == -1 {
