@@ -2,6 +2,7 @@ package hftokenizer
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/gomlx/go-huggingface/tokenizers/api"
@@ -333,4 +334,115 @@ func TestByteLevelGPT2RegexParity(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestBertAndPunctuationPreTokenize_OffsetsAndUTF8(t *testing.T) {
+	type piece struct {
+		text  string
+		start int
+		end   int
+	}
+
+	t.Run("BertPreTokenizer", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  []piece
+		}{
+			{
+				name:  "ascii and punctuation",
+				input: "Hello, world!",
+				want:  []piece{{"Hello", 0, 5}, {",", 5, 6}, {"world", 7, 12}, {"!", 12, 13}},
+			},
+			{
+				name:  "accented latin and cjk",
+				input: "café、日本語！",
+				// "café" = 5 bytes [0,5), "、" = 3 bytes [5,8), "日本語" = 9 bytes [8,17), "！" = 3 bytes [17,20)
+				want: []piece{
+					{"café", 0, 5},
+					{"、", 5, 8},
+					{"日本語", 8, 17},
+					{"！", 17, 20},
+				},
+			},
+			{
+				name:  "invalid utf8 stays in bounds",
+				input: "a\xff,b",
+				want:  []piece{{"a\xff", 0, 2}, {",", 2, 3}, {"b", 3, 4}},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				words := bertPreTokenizeWithOffsets(tt.input, identityOffsets(len(tt.input)))
+				if len(words) != len(tt.want) {
+					t.Fatalf("got %d words %+v, want %d %+v", len(words), words, len(tt.want), tt.want)
+				}
+				for i, w := range words {
+					want := tt.want[i]
+					if w.text != want.text || w.start != want.start || w.end != want.end {
+						t.Errorf("word %d: got (%q, [%d,%d)), want (%q, [%d,%d))",
+							i, w.text, w.start, w.end, want.text, want.start, want.end)
+					}
+					if tt.input[w.start:w.end] != w.text {
+						t.Errorf("word %d: input[%d:%d]=%q != %q", i, w.start, w.end, tt.input[w.start:w.end], w.text)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("PunctuationPreTokenizer", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  []piece
+		}{
+			{
+				name:  "accented and cjk with spaces preserved",
+				input: "café world、日本語！",
+				want: []piece{
+					{"café world", 0, 11},
+					{"、", 11, 14},
+					{"日本語", 14, 23},
+					{"！", 23, 26},
+				},
+			},
+			{
+				name:  "invalid utf8 stays in bounds",
+				input: "a\xff,b",
+				want:  []piece{{"a\xff", 0, 2}, {",", 2, 3}, {"b", 3, 4}},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				words := punctuationPreTokenizeWithOffsets(tt.input, identityOffsets(len(tt.input)))
+				if len(words) != len(tt.want) {
+					t.Fatalf("got %d words %+v, want %d %+v", len(words), words, len(tt.want), tt.want)
+				}
+				for i, w := range words {
+					want := tt.want[i]
+					if w.text != want.text || w.start != want.start || w.end != want.end {
+						t.Errorf("word %d: got (%q, [%d,%d)), want (%q, [%d,%d))",
+							i, w.text, w.start, w.end, want.text, want.start, want.end)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("LongInputLinearPerformance", func(t *testing.T) {
+		// Regression test for issue #106: 40k chars previously took >1.5s due to O(N^2) len(string(runes[:i])).
+		sentence := "The quick brown fox jumps over the lazy dog. "
+		text := strings.Repeat(sentence, 40_000/len(sentence)+1)[:40_000]
+		offsets := identityOffsets(len(text))
+
+		bertWords := bertPreTokenizeWithOffsets(text, offsets)
+		if len(bertWords) == 0 {
+			t.Fatal("expected non-empty bert words")
+		}
+		punctWords := punctuationPreTokenizeWithOffsets(text, offsets)
+		if len(punctWords) == 0 {
+			t.Fatal("expected non-empty punctuation words")
+		}
+	})
 }

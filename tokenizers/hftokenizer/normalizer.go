@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -200,7 +201,7 @@ func applyLowercaseNormalizerWithOffsets(text string) (string, []int) {
 				normPos++
 			}
 		}
-		origPos += len(string(r))
+		origPos += utf8.RuneLen(r)
 	}
 	return normalized, offsets
 }
@@ -231,7 +232,7 @@ func applyBertNormalizerWithOffsets(text string, n *Normalizer) (string, []int) 
 	var offsets []int
 	origPos := 0
 	for _, r := range text {
-		runeLen := len(string(r))
+		runeLen := utf8.RuneLen(r)
 		if n.CleanText && (r == 0 || r == 0xFFFD || isBertControl(r)) {
 			// Skip this character
 			origPos += runeLen
@@ -327,7 +328,7 @@ func applyStripAccentsNormalizerWithOffsets(text string) (string, []int) {
 	var offsets []int
 	origPos := 0
 	for _, r := range nfd {
-		runeLen := len(string(r))
+		runeLen := utf8.RuneLen(r)
 		if !unicode.Is(unicode.Mn, r) {
 			result.WriteRune(r)
 			offsets = append(offsets, origPos)
@@ -497,7 +498,7 @@ func remapOffsetsFromNFD(original string, nfdOffsets []int) []int {
 				nfdPos++
 			}
 		}
-		origPos += len(string(r))
+		origPos += utf8.RuneLen(r)
 	}
 
 	// Remap the offsets

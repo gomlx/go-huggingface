@@ -56,7 +56,6 @@ func (t *Tokenizer) Decode(ids []int) string {
 // applyDecoder applies the decoder to convert tokens back to text.
 func (t *Tokenizer) applyDecoder(tokens []string) string {
 	if t.tokenizer.Decoder == nil {
-		// Default: handle WordPiece-style decoding
 		return t.defaultDecode(tokens)
 	}
 
@@ -141,24 +140,10 @@ func (t *Tokenizer) applyDecoderStep(tokens []string, d *Decoder) []string {
 	}
 }
 
+// defaultDecode joins tokens with spaces, matching HuggingFace tokenizers'
+// behavior when no decoder is configured ("decoder": null).
 func (t *Tokenizer) defaultDecode(tokens []string) string {
-	prefix := t.tokenizer.Model.ContinuingSubwordPrefix
-	if prefix == "" {
-		prefix = "##"
-	}
-
-	var result strings.Builder
-	for i, token := range tokens {
-		if strings.HasPrefix(token, prefix) {
-			result.WriteString(strings.TrimPrefix(token, prefix))
-		} else {
-			if i > 0 {
-				result.WriteString(" ")
-			}
-			result.WriteString(token)
-		}
-	}
-	return result.String()
+	return strings.Join(tokens, " ")
 }
 
 func (t *Tokenizer) wordPieceDecode(tokens []string) string {
@@ -169,12 +154,13 @@ func (t *Tokenizer) wordPieceDecode(tokens []string) string {
 
 	var result strings.Builder
 	for i, token := range tokens {
-		if strings.HasPrefix(token, prefix) {
+		switch {
+		case i == 0:
+			result.WriteString(token)
+		case strings.HasPrefix(token, prefix):
 			result.WriteString(strings.TrimPrefix(token, prefix))
-		} else {
-			if i > 0 {
-				result.WriteString(" ")
-			}
+		default:
+			result.WriteString(" ")
 			result.WriteString(token)
 		}
 	}
@@ -258,7 +244,7 @@ func byteLevelDecode(text string) string {
 	return string(result)
 }
 
-// GetTokenizerType returns the model type (WordPiece, BPE, Unigram).
+// GetTokenizerType returns the model type (WordPiece, BPE, Unigram, or WordLevel).
 func (t *Tokenizer) GetTokenizerType() string {
 	return t.tokenizer.Model.Type
 }

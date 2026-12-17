@@ -1,3 +1,11 @@
+## Unreleased
+
+- 2026/12/17:
+  - `tokenizers/hftokenizer` (fixes #106):
+    - Fixed O(N^2) encoding slowdown in `bertPreTokenizeWithOffsets` and `punctuationPreTokenizeWithOffsets` by ranging directly over string byte offsets instead of recomputing `len(string(runes[:i]))` per rune (also eliminated repeated `len(string(runes[:...]))` and `len(string(r))` allocations in `wordPieceTokenizeWithSpans`, `bpeTokenizeWithSpans`, and `normalizer.go`, and kept byte offsets strictly in bounds on invalid UTF-8).
+    - Fixed `wordPieceDecode` to preserve the `"##"` continuing-subword prefix on the first token (`i == 0`), matching HuggingFace `tokenizers`' `WordPiece` decoder; updated `defaultDecode` (used when `"decoder": null`) to join tokens with spaces instead of stripping `"##"`.
+    - Added untagged `Model.Type` inference during `Model.UnmarshalJSON` (matching HuggingFace `tokenizers`' `ModelUntagged` rules for `BPE`, `WordPiece`, `WordLevel`, and `Unigram`), fixing older `tokenizer.json` files without `"type"` such as `google-bert/bert-base-uncased`, `distilbert/distilbert-base-uncased`, and `distilgpt2`; added explicit `WordLevel` support and error validation in `NewFromStruct` for missing/unsupported model types.
+
 ## v0.4.53 - 2026-12-17
 
 ## Unreleased
