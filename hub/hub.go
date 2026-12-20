@@ -31,8 +31,13 @@
 //
 // Environment variables:
 //
-// - HF_TOKEN: HuggingFace authentication token used by default in hub.New (can be overridden with Repo.WithAuth)
-// - HF_ENDPOINT: Where to connect to huggingface, default is https://huggingface.co
+// - HF_TOKEN: HuggingFace authentication token used by default for Hugging Face repos (can be overridden with Repo.WithAuth)
+// - HF_ENDPOINT: Where to connect to HuggingFace, default is https://huggingface.co
+// - MODELSCOPE_API_TOKEN (or MODELSCOPE_SDK_TOKEN): Authentication token used by default for ModelScope repos
+// - MODELSCOPE_ENDPOINT (or MODELSCOPE_DOMAIN): ModelScope International endpoint, default is https://www.modelscope.ai
+// - MODELSCOPE_CN_ENDPOINT: ModelScope China endpoint, default is https://www.modelscope.cn
+// - MODELSCOPE_CACHE: Cache directory for ModelScope International repos, default is ${XDG_CACHE_HOME}/modelscope/hub
+// - MODELSCOPE_CN_CACHE: Cache directory for ModelScope China repos, default is ${XDG_CACHE_HOME}/modelscope-cn/hub
 // - XDG_CACHE_HOME: Cache directory, defaults to ${HOME}/.cache
 package hub
 

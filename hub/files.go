@@ -266,34 +266,22 @@ func (r *Repo) DownloadFilesCtx(ctx context.Context, repoFiles ...string) (downl
 		downloadingMu.Unlock()
 	}
 
-	// Phase 1: Resolve headers in parallel so we can validate ETag/redirects, check blob cache hits,
+	// Phase 1: Resolve file metadata (ETag/SHA-256 and size) in parallel so we can check blob cache hits
 	// and compute the exact number of files and total bytes to download before printing progress.
+	prov := r.effectiveProvider()
 	var headWG sync.WaitGroup
 	for i := range missing {
 		i := i
 		headWG.Go(func() {
 			pf := &missing[i]
-			header, contentLength, err := downloadManager.FetchHeader(ctx, pf.fileURL)
+			etag, size, err := prov.resolveFileMetadata(ctx, r, pf.fileURL, pf.repoFileName)
 			if err != nil {
 				reportErrorFn(err)
 				return
 			}
-			metadata := extractFileMetadata(header, pf.fileURL, contentLength)
-			etag := metadata.ETag
-			if etag == "" {
-				reportErrorFn(errors.Errorf("resource %q for %q doesn't have an ETag, not able to ensure reproduceability",
-					pf.repoFileName, r.ID))
-				return
-			}
-			if metadata.Location != pf.fileURL {
-				// In the case of a redirect, remove authorization header when downloading blob
-				reportErrorFn(errors.Errorf("resource %q for %q has a redirect from %q to %q: this can be unsafe if we send our authorization token to the new URL",
-					pf.repoFileName, r.ID, pf.fileURL, metadata.Location))
-				return
-			}
 			pf.blobPath = path.Join(repoCacheDir, "blobs", etag)
-			if metadata.Size > 0 {
-				pf.size = uint64(metadata.Size)
+			if size > 0 {
+				pf.size = uint64(size)
 			} else {
 				pf.size = r.fileSizeFromInfo(pf.repoFileName)
 			}

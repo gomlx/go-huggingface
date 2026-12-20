@@ -83,9 +83,9 @@ go-huggingface/
 ## 3. Public Packages Deep-Dive
 
 ### 3.1. `hub`
-Manages downloading and access to HuggingFace repositories.
+Manages downloading and access to HuggingFace and ModelScope repositories.
 - **Three Repository Modes**:
-  1. **Remote (`hub.New(id)`)**: Downloads from HuggingFace Hub into the local cache (`~/.cache/huggingface/hub/` or `$XDG_CACHE_HOME/huggingface/hub/`). `id` supports the inline `<owner>/<repo>[@<revision>][:<variant>]` syntax (parsed by `hub.ParseRepoSpec`), setting `Repo.Revision()` and `Repo.Variant()` while keeping `Repo.ID` clean for cache compatibility.
+  1. **Remote (`hub.New(id)`, `hub.NewModelScope(id)`, `hub.NewModelScopeCN(id)`)**: Downloads from a remote hub into provider-isolated local caches (`~/.cache/huggingface/hub/`, `~/.cache/modelscope/hub/` / `$MODELSCOPE_CACHE`, or `~/.cache/modelscope-cn/hub/` / `$MODELSCOPE_CN_CACHE`). `id` supports the inline `[<provider>://]<owner>/<repo>[@<revision>][:<variant>]` syntax (parsed by `hub.ParseRepoSpecWithProvider` / `hub.ParseRepoSpec`), where `<provider>://` can be `hf://` / `huggingface://` (default, branch `main`, token `HF_TOKEN`), `ms://` / `modelscope://` (`https://www.modelscope.ai`, branch `master`, token `MODELSCOPE_API_TOKEN`), or `ms-cn://` / `modelscope-cn://` (`https://www.modelscope.cn`, branch `master`, token `MODELSCOPE_API_TOKEN`). Hub-specific API calls are encapsulated behind an internal `remoteProvider` interface (`provider_hf.go`, `provider_modelscope.go`).
   2. **Local (`hub.NewLocal(dir)`)**: Reads directly from a local folder on disk without any network requests. Useful for offline environments, `git clone` checkouts, or Docker images.
   3. **Embedded (`hub.NewEmbed(fsys, subDir)`)**: Reads directly from an `fs.FS` (e.g., `//go:embed`). Operates fully in-memory.
 - **Preferred File Access APIs**:
@@ -175,35 +175,39 @@ When modifying or extending this repo, keep these specific architectural nuances
    - If `repo.WithRevision(...)` is provided with a 40-character git hex commit hash, `hub.Repo` skips downloading `_info_.json` during revision resolution and immediately uses the given commit hash.
 
 3. **Local Directory Mode Skips Tooling Directories**:
-   - In `hub.NewLocal(dir)`, file scanning automatically ignores `.git`, `.cache`, `.huggingface`, and `.ipynb_checkpoints` directories at any depth. Its synthetic commit hash is set to `"local"`.
+   - In `hub.NewLocal(dir)`, file scanning automatically ignores `.git`, `.cache`, `.huggingface`, `.modelscope`, `.msc`, `.mv`, and `.ipynb_checkpoints` directories at any depth. Its synthetic commit hash is set to `"local"`.
 
-4. **Embedded Repositories and Disk Extractions**:
+4. **ModelScope Provider Subtleties (`hub/provider_modelscope.go`)**:
+   - `ms://` (`www.modelscope.ai`) and `ms-cn://` (`www.modelscope.cn`) default to branch `"master"` (unlike HF's `"main"`), use separate cache directories (`~/.cache/modelscope/hub` vs `~/.cache/modelscope-cn/hub`) because `.ai` and `.cn` can hold different commit SHAs for the same repo ID, and never inherit `HF_TOKEN`.
+   - ModelScope `/repo/files` (models) and paginated `/repo/tree` (datasets) return both `"Type": "tree"` directories and `"Type": "blob"` files, and already include per-file `Sha256` + `Size` so Phase 1 skips `HEAD` when `RepoInfo` is loaded. `internal/downloader` strips `Authorization` on cross-host LFS CDN redirects.
+
+5. **Embedded Repositories and Disk Extractions**:
    - `hub.NewEmbed` reads in-memory without disk overhead when using `Open`, `ReadFile`, or `FetchFiles`.
    - However, calling `DownloadFile` or `DownloadFiles` on an embedded repo forces file extraction into `os.TempDir()/go-huggingface-embed/<id>/` because the caller explicitly requested filesystem paths.
 
-5. **TokenSpan Offsets Are Byte Positions**:
+6. **TokenSpan Offsets Are Byte Positions**:
    - In `api.TokenSpan`, `Start` and `End` are **byte offsets** (not UTF-8 rune offsets). This enables fast zero-allocation slicing of Go strings: `originalText[span.Start:span.End]`. Any normalizer that changes string lengths must carefully map intermediate spans back to original byte positions.
 
-6. **Tokenizer JSON Format Polymorphism**:
+7. **Tokenizer JSON Format Polymorphism**:
    - `tokenizer.json` files have polymorphic representations across HuggingFace models:
      - Vocab can be an object `{"token": id}` (WordPiece, BPE) OR a 2D array `[["token", score], ...]` (Unigram, where the integer token ID is the array index and the float is log probability).
      - Merges can be a string list `["token1 token2", ...]` OR a nested array `[["token1", "token2"], ...]`.
    - `hftokenizer.Model.UnmarshalJSON` explicitly handles both formats.
 
-7. **Transformer Causal Mask Defaults**:
+8. **Transformer Causal Mask Defaults**:
    - `transformer.LoadModel` automatically detects whether to use a causal mask based on the loaded model configuration (`true` for autoregressive decoders like Gemma, LLaMA, or KaLM; `false` for bidirectional encoders like BERT).
    - If unknown, it defaults to **true** (the standard for modern LLMs and the GoMLX default).
    - Callers can inspect the setting via `hfModel.UseCausalMask()` and explicitly override it via `hfModel.WithCausalMask(bool)`.
 
-8. **Parquet 3-Level List Schema Compatibility (`ParquetFixListSchema`)**:
+9. **Parquet 3-Level List Schema Compatibility (`ParquetFixListSchema`)**:
    - The Go `parquet-go` package expects repeated lists to follow a rigid standard schema with node names `"list"` and `"element"`.
    - Many HuggingFace parquet files use custom group/element node names for list fields.
    - `datasets.ParquetFixListSchema[T]` inspects the actual Parquet file schema and dynamically rewrites the Go struct's schema tree to match the file's naming conventions, preventing unmarshaling errors.
 
-9. **Dynamic XLA Pooling in Sentence Transformers**:
-   - Sentence pooling in `models/transformer/sentence.go` utilizes dynamic XLA operations (`DynamicBroadcastInDim`, `DynamicIota`, etc.) to support variable sequence lengths and padded batches without triggering recompilation or conditional graph branching.
+10. **Dynamic XLA Pooling in Sentence Transformers**:
+    - Sentence pooling in `models/transformer/sentence.go` utilizes dynamic XLA operations (`DynamicBroadcastInDim`, `DynamicIota`, etc.) to support variable sequence lengths and padded batches without triggering recompilation or conditional graph branching.
 
-10. **Tools Configured in `go.mod`**:
+11. **Tools Configured in `go.mod`**:
     - The repository declares development tools via `tool` directives in `go.mod` (Go 1.24+ standard):
       ```go
       tool github.com/gomlx/go-huggingface/cmd/generate_dataset_structs

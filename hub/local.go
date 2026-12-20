@@ -22,6 +22,9 @@ var localDirsToSkip = map[string]bool{
 	".git":               true,
 	".cache":             true,
 	".huggingface":       true,
+	".modelscope":        true,
+	".msc":               true,
+	".mv":                true,
 	".ipynb_checkpoints": true,
 }
 

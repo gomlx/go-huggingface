@@ -11,7 +11,10 @@ import (
 // Internal use only.
 func (r *Repo) GetDownloadManager() *downloader.Manager {
 	if r.downloadManager == nil {
-		r.downloadManager = downloader.New().MaxParallel(r.MaxParallelDownload).WithAuthToken(r.authToken)
+		r.downloadManager = downloader.New().
+			MaxParallel(r.MaxParallelDownload).
+			WithAuthToken(r.authToken).
+			WithAuthErrorHint(r.effectiveProvider().authErrorHint())
 	}
 	return r.downloadManager
 }

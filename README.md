@@ -57,19 +57,25 @@ Also, it's generally very easy to add support to new models (at least if they fi
 `hub.New(spec)` (and CLI tools such as `hubinfo`, `benchmarks/embed`, and `benchmarks/generate`) accepts a repository specifier of the form:
 
 ```text
-<owner>/<repo>[@<revision>][:<variant>]
+[<provider>://]<owner>/<repo>[@<revision>][:<variant>]
 ```
 
-* **`<owner>/<repo>`**: Standard HuggingFace Hub repository ID (e.g., `Qwen/Qwen3.5-4B`, `BAAI/bge-small-en-v1.5`, `unsloth/Qwen3.5-4B-GGUF`).
-* **`@<revision>`** *(optional)*: Git branch, tag, or 40-character commit SHA to pin (defaults to `main`). Programmatic equivalent: `repo.WithRevision(rev)`.
+* **`<provider>://`** *(optional)*: Selects the remote hub provider:
+  * `hf://` or `huggingface://` *(default when omitted)* — [Hugging Face Hub](https://huggingface.co) (default revision `main`, cache `~/.cache/huggingface/hub`).
+  * `ms://` or `modelscope://` — [ModelScope International](https://www.modelscope.ai) (default revision `master`, cache `~/.cache/modelscope/hub`).
+  * `ms-cn://` or `modelscope-cn://` — [ModelScope China](https://www.modelscope.cn) (default revision `master`, cache `~/.cache/modelscope-cn/hub`).
+* **`<owner>/<repo>`**: Repository ID (e.g., `Qwen/Qwen3.5-4B`, `BAAI/bge-small-en-v1.5`, `unsloth/Qwen3.5-4B-GGUF`).
+* **`@<revision>`** *(optional)*: Git branch, tag, or 40-character commit SHA to pin (defaults to `main` on Hugging Face or `master` on ModelScope). Programmatic equivalent: `repo.WithRevision(rev)`.
 * **`:<variant>`** *(optional)*: Sub-variant selector, most commonly used to pick a specific GGUF quantization in multi-file `.gguf` repositories (e.g., `:Q4_K_M`, `:Q4_0`, `:UD-Q4_K_XL`, `:BF16`, or an exact `.gguf` filename). When omitted for a multi-file GGUF repository, `go-huggingface` automatically picks a default quantization (preferring `Q4_K_M`) while ignoring vision-projector `mmproj*` files unless explicitly requested. Programmatic equivalent: `repo.WithVariant(variant)`.
 
 Examples:
 
-* `Qwen/Qwen3.5-4B` — default `main` revision, SafeTensors weights.
+* `Qwen/Qwen3.5-4B` — Hugging Face, default `main` revision, SafeTensors weights.
 * `unsloth/Qwen3.5-4B-GGUF:Q4_0` — `Q4_0` quantization from the GGUF repo (`Qwen3.5-4B-Q4_0.gguf`).
 * `unsloth/Qwen3.5-4B-GGUF@main:UD-Q4_K_XL` — explicit `main` revision and `UD-Q4_K_XL` quantization.
 * `google/gemma-4-E4B-it@<commit-sha>` — pinned to an exact commit hash (skips the Hub revision-info lookup when cached).
+* `ms://Qwen/Qwen3-0.6B` — ModelScope International (`www.modelscope.ai`), default `master` revision.
+* `ms-cn://unsloth/Qwen3.5-4B-GGUF:Q4_K_M` — ModelScope China (`www.modelscope.cn`), `Q4_K_M` GGUF variant.
 
 
 ---
@@ -140,6 +146,39 @@ google/gemma-2-2b-it:
 	tokenizer.model - 4.0 MiB
 	tokenizer_config.json - 45.9 KiB
 …
+```
+
+### ModelScope Support (International & China)
+
+`hub.Repo` also supports [ModelScope](https://www.modelscope.ai) (`www.modelscope.ai`) and ModelScope China (`www.modelscope.cn`), so any model loader, tokenizer, or CLI tool that accepts a `*hub.Repo` works with ModelScope repositories seamlessly:
+
+* **Spec prefixes in `hub.New(...)`**:
+  * `ms://` or `modelscope://` → ModelScope International (`https://www.modelscope.ai`), cached under `~/.cache/modelscope/hub` (or `$MODELSCOPE_CACHE`).
+  * `ms-cn://` or `modelscope-cn://` → ModelScope China (`https://www.modelscope.cn`), cached under `~/.cache/modelscope-cn/hub` (or `$MODELSCOPE_CN_CACHE`).
+* **Isolated caches & credentials**: International (`.ai`) and China (`.cn`) registries use separate cache directories so differing commit histories for the same model ID never collide. Authentication reads `MODELSCOPE_API_TOKEN` (fallback `MODELSCOPE_SDK_TOKEN`), and `HF_TOKEN` is never sent to ModelScope. Endpoints can be overridden via `MODELSCOPE_ENDPOINT` / `MODELSCOPE_CN_ENDPOINT` or `Repo.WithEndpoint(...)`.
+
+```go
+// Using URI prefixes with hub.New (works anywhere a repo spec is accepted):
+repo := hub.New("ms://Qwen/Qwen3-0.6B")       // International (www.modelscope.ai)
+repoCN := hub.New("ms-cn://Qwen/Qwen3-0.6B")  // China (www.modelscope.cn)
+
+// Or using convenience constructors (equivalent to the above):
+repo = hub.NewModelScope("Qwen/Qwen3-0.6B")
+repoCN = hub.NewModelScopeCN("Qwen/Qwen3-0.6B")
+
+// Use the repo identically to a Hugging Face repo:
+tok, err := tokenizers.New(repo)
+configBytes, err := repo.ReadFile("config.json")
+```
+
+With the `hubinfo` CLI tool (or any benchmark CLI):
+
+```bash
+# Inspect a model on ModelScope International:
+go run ./cmd/hubinfo ms://Qwen/Qwen3-0.6B
+
+# Inspect a model on ModelScope China:
+go run ./cmd/hubinfo ms-cn://Qwen/Qwen3-0.6B
 ```
 
 ### Local Copies and Saving Repositories

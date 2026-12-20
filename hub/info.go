@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"path"
 	"time"
 
-	"github.com/gomlx/go-huggingface/internal/files"
 	"github.com/pkg/errors"
 )
 
@@ -202,20 +200,11 @@ func (r *Repo) Info() *RepoInfo {
 	return r.info
 }
 
-// infoURL for the API that returns the info about a repository.
-func (r *Repo) infoURL() string {
-	var blobs string
-	if r.extraBlobsInfo {
-		blobs = "?blobs=true"
-	}
-	return fmt.Sprintf("%s/api/%s/%s/revision/%s%s", r.hfEndpoint, r.repoType, r.ID, r.revision, blobs)
-}
-
 // DownloadInfo about the model, if it hasn't yet.
 //
-// It will attempt to use the "_info_.json" file in the cache directory first.
+// It will attempt to use the cached info file in the cache directory first.
 //
-// If forceDownload is set to true, it ignores the current info or the cached one, and download it again from HuggingFace.
+// If forceDownload is set to true, it ignores the current info or the cached one, and downloads it again from the remote hub.
 //
 // In local-directory mode (see NewLocal), no network access is made: it instead (re)scans the local directory
 // for files, and forceDownload forces a rescan.
@@ -244,26 +233,9 @@ func (r *Repo) DownloadInfo(forceDownload bool) error {
 	}
 	infoFilePath = path.Join(infoFilePath, r.revision)
 
-	// Download info file if needed.
-	if !files.Exists(infoFilePath) || forceDownload {
-		err := r.GetDownloadManager().LockedDownload(context.Background(), r.infoURL(), infoFilePath, forceDownload, nil)
-		if err != nil {
-			return errors.WithMessagef(err, "failed to download repository info")
-		}
-	}
-
-	// Read _info_.json from disk.
-	infoJson, err := os.ReadFile(infoFilePath)
+	newInfo, err := r.effectiveProvider().fetchRepoInfo(context.Background(), r, infoFilePath, forceDownload)
 	if err != nil {
-		return errors.Wrapf(err, "failed to read info for model from disk in %q -- remove the file if you want to have it re-downloaded",
-			infoFilePath)
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(infoJson))
-	newInfo := &RepoInfo{}
-	if err = decoder.Decode(newInfo); err != nil {
-		return errors.Wrapf(err, "failed to parse info for model in %q (downloaded from %q)",
-			infoFilePath, r.infoURL())
+		return err
 	}
 	r.info = newInfo
 	return nil

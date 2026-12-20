@@ -79,7 +79,14 @@ func main() {
 	})
 
 	metaTable.Row("Model ID", repo.ID)
-	if rev := repo.Revision(); rev != "" && rev != "main" {
+	if !repo.IsLocal() && repo.Provider() != hub.ProviderHuggingFace {
+		metaTable.Row("Provider", fmt.Sprintf("%s (%s)", repo.Provider(), repo.Endpoint()))
+	}
+	defaultRev := "main"
+	if repo.Provider() == hub.ProviderModelScope || repo.Provider() == hub.ProviderModelScopeCN {
+		defaultRev = "master"
+	}
+	if rev := repo.Revision(); rev != "" && rev != defaultRev {
 		metaTable.Row("Revision", rev)
 	}
 	if variant := repo.Variant(); variant != "" {

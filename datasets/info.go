@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/gomlx/go-huggingface/hub"
 	"github.com/gomlx/go-huggingface/internal/files"
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
@@ -170,6 +171,9 @@ func (d *Dataset) DownloadDatasetInfo(ctx context.Context, forceDownload bool) e
 	if d.info != nil && !forceDownload {
 		return nil
 	}
+	if d.Repo.Provider() != hub.ProviderHuggingFace {
+		return errors.Errorf("datasets-server metadata is only available for Hugging Face datasets (provider is %q)", d.Repo.Provider())
+	}
 
 	// Create directory and file path for the info file.
 	infoFilePath, err := d.Repo.CacheDir()
@@ -234,6 +238,10 @@ func (d *Dataset) DownloadParquetFilesInfo(ctx context.Context, forceDownload bo
 
 	// Download info file if needed.
 	if !files.Exists(infoFilePath) || forceDownload {
+		if d.Repo.Provider() != hub.ProviderHuggingFace {
+			// Non-HuggingFace providers (e.g. ModelScope) don't have datasets-server; crawl repo directly.
+			return d.crawlRepositoryParquetFiles(ctx, infoFilePath)
+		}
 		err := d.Repo.GetDownloadManager().LockedDownload(ctx, d.datasetServerParquetURL(), infoFilePath, forceDownload, nil)
 		if err != nil {
 			// Fallback to crawling repository directly

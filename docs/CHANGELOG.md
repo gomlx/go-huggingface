@@ -1,5 +1,13 @@
 ## Unreleased
 
+- 2026/12/20:
+  - `hub`, `internal/downloader`, `datasets`, `cmd/hubinfo`:
+    - Added ModelScope Hub support (`www.modelscope.ai` and `www.modelscope.cn`) to `hub.Repo` via an internal `remoteProvider` abstraction (`hub/provider.go`, `hub/provider_hf.go`, `hub/provider_modelscope.go`), keeping `*hub.Repo` backwards-compatible.
+    - Added URI provider prefixes in `hub.New(...)` and `hub.ParseRepoSpecWithProvider(...)`: `ms://` and `modelscope://` (ModelScope International, default `https://www.modelscope.ai`), `ms-cn://` and `modelscope-cn://` (ModelScope China, default `https://www.modelscope.cn`), and `hf://` / `huggingface://` (Hugging Face, default when omitted), plus convenience constructors `hub.NewModelScope`, `hub.NewModelScopeCN`, and `Repo.WithProvider` / `Repo.Provider` / `Repo.Endpoint`.
+    - Isolated default cache directories per hub (`~/.cache/huggingface/hub`, `~/.cache/modelscope/hub` or `MODELSCOPE_CACHE`, `~/.cache/modelscope-cn/hub` or `MODELSCOPE_CN_CACHE`) and isolated default credentials (`MODELSCOPE_API_TOKEN` / `MODELSCOPE_SDK_TOKEN` vs `HF_TOKEN`) so international and China ModelScope registries never collide on cached revisions and HF tokens are never sent to ModelScope.
+    - Implemented ModelScope `/api/v1/models/{id}` metadata, `/revisions` SHA resolution, `/repo/files` (filtering `"Type": "blob"`), paginated `/api/v1/datasets/{id}/repo/tree`, and SHA-256 metadata fast-path (skipping redundant `HEAD` requests when digests are already in `RepoInfo`).
+    - Updated `internal/downloader` to strip `Authorization` headers on cross-host redirects (e.g. LFS CDN/OSS), parse ModelScope JSON error envelopes (`Message`), expose `FetchBytes`, and support provider-specific 401 hints; updated `datasets` to crawl `.parquet` files directly on non-HuggingFace providers and `cmd/hubinfo` to display the provider.
+
 - 2026/12/17:
   - `tokenizers/hftokenizer` (fixes #106):
     - Fixed O(N^2) encoding slowdown in `bertPreTokenizeWithOffsets` and `punctuationPreTokenizeWithOffsets` by ranging directly over string byte offsets instead of recomputing `len(string(runes[:i]))` per rune (also eliminated repeated `len(string(runes[:...]))` and `len(string(r))` allocations in `wordPieceTokenizeWithSpans`, `bpeTokenizeWithSpans`, and `normalizer.go`, and kept byte offsets strictly in bounds on invalid UTF-8).
