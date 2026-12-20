@@ -28,6 +28,7 @@ type ProgressCallback func(downloadedBytes, totalBytes int64)
 type Manager struct {
 	semaphore            *FIFOSemaphore
 	authToken, userAgent string
+	authErrorHint        string
 }
 
 // New creates a Manager that download files in parallel -- by default mostly 20 in parallel.
@@ -58,6 +59,46 @@ func (m *Manager) WithUserAgent(userAgent string) *Manager {
 	return m
 }
 
+// WithAuthErrorHint sets the hint included in HTTP 401 (Unauthorized) error messages.
+func (m *Manager) WithAuthErrorHint(hint string) *Manager {
+	m.authErrorHint = hint
+	return m
+}
+
+const defaultAuthErrorHint = "Hugging Face API suggests either an invalid username/password or a non-existent/private repository -- check that the model name is correct, or HF_TOKEN"
+
+func (m *Manager) effectiveAuthErrorHint() string {
+	if m.authErrorHint != "" {
+		return m.authErrorHint
+	}
+	return defaultAuthErrorHint
+}
+
+func extractErrorDetail(resp *http.Response, bodyBytes []byte) string {
+	var jsonErr struct {
+		Error   string `json:"error"`
+		Message string `json:"Message"`
+		Msg     string `json:"message"`
+	}
+	if err := json.Unmarshal(bodyBytes, &jsonErr); err == nil {
+		switch {
+		case jsonErr.Error != "":
+			return jsonErr.Error
+		case jsonErr.Message != "":
+			return jsonErr.Message
+		case jsonErr.Msg != "":
+			return jsonErr.Msg
+		}
+	}
+	if bodyStr := strings.TrimSpace(string(bodyBytes)); bodyStr != "" {
+		return bodyStr
+	}
+	if errMsg := resp.Header.Get("X-Error-Message"); errMsg != "" {
+		return errMsg
+	}
+	return resp.Status
+}
+
 var CancellationError = errors.New("download cancelled")
 
 // setRequestHeader with configured fields.
@@ -67,6 +108,20 @@ func (m *Manager) setRequestHeader(req *http.Request) {
 	}
 	if m.userAgent != "" {
 		req.Header.Set("user-agent", m.userAgent)
+	}
+}
+
+// newHTTPClient creates an HTTP client that preserves raw redirect paths and strips
+// Authorization headers whenever a redirect crosses to a different host (e.g. CDN/OSS).
+func newHTTPClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			r.URL.Opaque = r.URL.Path
+			if len(via) > 0 && r.URL.Host != via[0].URL.Host {
+				r.Header.Del("Authorization")
+			}
+			return nil
+		},
 	}
 }
 
@@ -90,12 +145,7 @@ func (m *Manager) Download(ctx context.Context, url string, filePath string, cal
 	}
 	defer m.semaphore.Release()
 
-	client := &http.Client{
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			r.URL.Opaque = r.URL.Path
-			return nil
-		},
-	}
+	client := newHTTPClient()
 
 	var err error
 	filePath, err = files.ReplaceTildeInDir(filePath)
@@ -134,22 +184,10 @@ func (m *Manager) Download(ctx context.Context, url string, filePath string, cal
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		var detail string
-		var jsonErr struct {
-			Error string `json:"error"`
-		}
-		if err := json.Unmarshal(bodyBytes, &jsonErr); err == nil && jsonErr.Error != "" {
-			detail = jsonErr.Error
-		} else if bodyStr := strings.TrimSpace(string(bodyBytes)); bodyStr != "" {
-			detail = bodyStr
-		} else if errMsg := resp.Header.Get("X-Error-Message"); errMsg != "" {
-			detail = errMsg
-		} else {
-			detail = resp.Status
-		}
+		detail := extractErrorDetail(resp, bodyBytes)
 		if resp.StatusCode == http.StatusUnauthorized {
-			return errors.Errorf("bad status code %d (%s): Hugging Face API suggests either an invalid username/password or a non-existent/private repository -- check that the model name is correct, or HF_TOKEN",
-				resp.StatusCode, detail)
+			return errors.Errorf("bad status code %d (%s): %s",
+				resp.StatusCode, detail, m.effectiveAuthErrorHint())
 		}
 		return errors.Errorf("bad status code %d: %s", resp.StatusCode, detail)
 	}
@@ -227,12 +265,7 @@ func (m *Manager) FetchHeader(ctx context.Context, url string) (header http.Head
 	}
 	defer m.semaphore.Release()
 
-	client := &http.Client{
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			r.URL.Opaque = r.URL.Path
-			return nil
-		},
-	}
+	client := newHTTPClient()
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 	if err != nil {
 		err = errors.Wrapf(err, "failed creating request for %q", url)
@@ -259,8 +292,8 @@ func (m *Manager) FetchHeader(ctx context.Context, url string) (header http.Head
 	// Check status code.
 	if resp.StatusCode != 200 {
 		if resp.StatusCode == http.StatusUnauthorized {
-			err = errors.Errorf("request for metadata from %q failed with %q: Hugging Face API suggests either an invalid username/password or a non-existent/private repository -- check that the model name is correct, or HF_TOKEN",
-				url, resp.Status)
+			err = errors.Errorf("request for metadata from %q failed with %q: %s",
+				url, resp.Status, m.effectiveAuthErrorHint())
 			return
 		}
 		err = errors.Errorf("request for metadata from %q failed with the following message: %q",
@@ -271,4 +304,48 @@ func (m *Manager) FetchHeader(ctx context.Context, url string) (header http.Head
 	contentLength = resp.ContentLength
 	err = nil
 	return
+}
+
+// FetchBytes performs an HTTP GET request for url and returns the response body in memory.
+// It shares the Manager's concurrency semaphore, authentication token, user agent, and error handling.
+func (m *Manager) FetchBytes(ctx context.Context, url string) ([]byte, error) {
+	if err := m.semaphore.Acquire(ctx); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, CancellationError
+		}
+		return nil, err
+	}
+	defer m.semaphore.Release()
+
+	client := newHTTPClient()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed creating request for %q", url)
+	}
+	m.setRequestHeader(req)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed fetching %q", url)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		detail := extractErrorDetail(resp, bodyBytes)
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, errors.Errorf("bad status code %d (%s): %s",
+				resp.StatusCode, detail, m.effectiveAuthErrorHint())
+		}
+		return nil, errors.Errorf("bad status code %d: %s", resp.StatusCode, detail)
+	}
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, CancellationError
+		}
+		return nil, errors.Wrapf(err, "failed reading response from %q", url)
+	}
+	return data, nil
 }
