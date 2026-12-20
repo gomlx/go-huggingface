@@ -1,4 +1,4 @@
-# **go-huggingface**, download, tokenize and convert models from HuggingFace. 
+# **go-huggingface**, download, tokenize and convert models from HuggingFace (or ModelScope). 
 
 [![GoDev](https://img.shields.io/badge/go.dev-reference-007d9c?logo=go&logoColor=white)](https://pkg.go.dev/github.com/gomlx/go-huggingface?tab=doc)
 [![Tests](https://github.com/gomlx/go-huggingface/actions/workflows/linux_amd64_tests.yaml/badge.svg)](https://github.com/gomlx/go-huggingface/actions/workflows/linux_amd64_tests.yaml)
