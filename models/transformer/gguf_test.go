@@ -737,6 +737,7 @@ func TestGGUFQwen35EndToEnd(t *testing.T) {
 	assert.InDelta(t, 0.25, hfModel.Config.RoPEParameters["default"].PartialRotaryFactor, 1e-6)
 
 	var refLogits [][][]float32
+	var refFloatLogits [][][]float32
 	testutil.TestOfficialBackends(t, func(t *testing.T, backend compute.Backend) {
 		store := model.NewStore()
 		gm := hfModel.CreateGoMLXModel(store.RootScope())
@@ -805,7 +806,16 @@ func TestGGUFQwen35EndToEnd(t *testing.T) {
 		gotFloat := execFloat.MustExec(tokenIDs, seqLens)[0].Value().([][][]float32)
 		for b := range gotFloat {
 			for s := range gotFloat[b] {
-				assert.InDeltaSlicef(t, refLogits[b][s], gotFloat[b][s], 5e-3, "float-matmul parity b=%d s=%d", b, s)
+				assert.InDeltaSlicef(t, got[b][s], gotFloat[b][s], 0.1, "quant-vs-float parity b=%d s=%d", b, s)
+			}
+		}
+		if refFloatLogits == nil {
+			refFloatLogits = gotFloat
+		} else {
+			for b := range gotFloat {
+				for s := range gotFloat[b] {
+					assert.InDeltaSlicef(t, refFloatLogits[b][s], gotFloat[b][s], 5e-3, "float-matmul parity b=%d s=%d", b, s)
+				}
 			}
 		}
 	})

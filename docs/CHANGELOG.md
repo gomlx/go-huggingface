@@ -7,6 +7,8 @@
     - Isolated default cache directories per hub (`~/.cache/huggingface/hub`, `~/.cache/modelscope/hub` or `MODELSCOPE_CACHE`, `~/.cache/modelscope-cn/hub` or `MODELSCOPE_CN_CACHE`) and isolated default credentials (`MODELSCOPE_API_TOKEN` / `MODELSCOPE_SDK_TOKEN` vs `HF_TOKEN`) so international and China ModelScope registries never collide on cached revisions and HF tokens are never sent to ModelScope.
     - Implemented ModelScope `/api/v1/models/{id}` metadata, `/revisions` SHA resolution, `/repo/files` (filtering `"Type": "blob"`), paginated `/api/v1/datasets/{id}/repo/tree`, and SHA-256 metadata fast-path (skipping redundant `HEAD` requests when digests are already in `RepoInfo`).
     - Updated `internal/downloader` to strip `Authorization` headers on cross-host redirects (e.g. LFS CDN/OSS), parse ModelScope JSON error envelopes (`Message`), expose `FetchBytes`, and support provider-specific 401 hints; updated `datasets` to crawl `.parquet` files directly on non-HuggingFace providers and `cmd/hubinfo` to display the provider.
+  - `models/transformer`:
+    - Fixed order-dependent flake in `TestGGUFQwen35EndToEnd` where `ParamQuantizedMatmul=false` outputs were compared against `ParamQuantizedMatmul=true` `refLogits` instead of a separate `refFloatLogits` reference (failing whenever the `go` backend ran first).
 
 - 2026/12/17:
   - `tokenizers/hftokenizer` (fixes #106):
