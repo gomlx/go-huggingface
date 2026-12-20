@@ -1,4 +1,4 @@
-# **go-huggingface**, download, tokenize and convert models from HuggingFace (or ModelScope). 
+# **go-huggingface**, download, tokenize and convert models from Hugging Face (or ModelScope). 
 
 [![GoDev](https://img.shields.io/badge/go.dev-reference-007d9c?logo=go&logoColor=white)](https://pkg.go.dev/github.com/gomlx/go-huggingface?tab=doc)
 [![Tests](https://github.com/gomlx/go-huggingface/actions/workflows/linux_amd64_tests.yaml/badge.svg)](https://github.com/gomlx/go-huggingface/actions/workflows/linux_amd64_tests.yaml)
@@ -9,7 +9,7 @@
 ## 📖 Overview
 
 Simple APIs for **downloading** (`hub`), **tokenizing** (`tokenizers`), (**experimental**) **model conversion** (`models/transformer`) of 
-[HuggingFace🤗](https://huggingface.co) transformer models using [GoMLX](https://github.com/gomlx/gomlx), and last but not least, **datasets (parquet-based) downloading and scanning**.
+[Hugging Face🤗](https://huggingface.co) transformer models using [GoMLX](https://github.com/gomlx/gomlx), and last but not least, **datasets (parquet-based) downloading and scanning**.
 
 Each component is independent, and only depends on what it needs -- `hub` has no dependency on `GoMLX`, `tokenizers` has no dependency on `parquet-go` (to parse datasets), etc.
 
