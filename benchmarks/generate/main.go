@@ -36,6 +36,7 @@ import (
 var (
 	flagNum           = flag.Int("n", 1, "Number of examples to print from the dataset.")
 	flagExample       = flag.Int("ex", 1, "1-based example number to start from in the dataset.")
+	flagWarmup        = flag.Int("warmup", 1, "Number of initial examples skipped from summary timing averages (warm-up). Set to 0 to include all examples.")
 	flagDataset       = flag.String("dataset", datasetDolly, "Dataset to read prompts from: \"dolly\" (databricks-dolly-15k) or \"swebench\" (princeton-nlp/SWE-bench_Verified).")
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
@@ -1185,6 +1186,9 @@ func main() {
 	if *flagExample < 1 {
 		klog.Fatalf("-ex must be >= 1, got %d", *flagExample)
 	}
+	if *flagWarmup < 0 {
+		klog.Fatalf("-warmup must be >= 0, got %d", *flagWarmup)
+	}
 
 	datasetName, err := normalizeDatasetName(*flagDataset)
 	if err != nil {
@@ -1296,6 +1300,7 @@ func main() {
 		flags := savedFlags{
 			Num:           *flagNum,
 			Example:       *flagExample,
+			Warmup:        *flagWarmup,
 			Dataset:       datasetName,
 			Model:         *flagModel,
 			Ollama:        *flagOllama,
@@ -1339,39 +1344,31 @@ func main() {
 	}
 	recordIdx := 0
 	count := 0
-	var firstPromptTokens, firstGenTokens, firstDecodeTokens int
-	var firstTTFT, firstDecodeTime, firstDecodeCPUTime, firstTime time.Duration
-	var warmPromptTokens, warmGenTokens, warmDecodeTokens int
-	var warmTTFT, warmDecodeTime, warmDecodeCPUTime, warmTime time.Duration
+	type gomlxTotals struct {
+		promptTokens, genTokens, decodeTokens int
+		ttft, decodeTime, decodeCPUTime, totalTime time.Duration
+	}
+	type ollamaTotals struct {
+		promptTokens, genTokens int
+		prefillTime, decodeTime, wallTime time.Duration
+	}
+	type ortTotals struct {
+		promptTokens, genTokens, decodeTokens int
+		prefillTime, decodeTime, decodeCPUTime, wallTime time.Duration
+	}
+	var allGoMLX, warmGoMLX gomlxTotals
 	var totalCompileTime time.Duration
 	var totalCompileCount int
-	var firstOllamaPromptTokens, firstOllamaGenTokens int
-	var firstOllamaPrefillTime, firstOllamaDecodeTime, firstOllamaWallTime time.Duration
-	var warmOllamaPromptTokens, warmOllamaGenTokens int
-	var warmOllamaPrefillTime, warmOllamaDecodeTime, warmOllamaWallTime time.Duration
-	var firstORTPromptTokens, firstORTGenTokens, firstORTDecodeTokens int
-	var firstORTPrefillTime, firstORTDecodeTime, firstORTDecodeCPUTime, firstORTWallTime time.Duration
-	var warmORTPromptTokens, warmORTGenTokens, warmORTDecodeTokens int
-	var warmORTPrefillTime, warmORTDecodeTime, warmORTDecodeCPUTime, warmORTWallTime time.Duration
+	var allOllama, warmOllama ollamaTotals
+	var allORT, warmORT ortTotals
 	var exactMatches int
 
 	// Teacher-forced tracking & saved baseline accumulation.
 	var teacherCompared, teacherExactMatches, teacherMatchedTokens, teacherTotalTokens int
-	var savedOllamaCount int
-	var firstSavedOllamaPrompt, firstSavedOllamaGen int
-	var firstSavedOllamaPrefill, firstSavedOllamaDecode, firstSavedOllamaWall time.Duration
-	var warmSavedOllamaPrompt, warmSavedOllamaGen int
-	var warmSavedOllamaPrefill, warmSavedOllamaDecode, warmSavedOllamaWall time.Duration
-	var savedORTCount int
-	var firstSavedORTPrompt, firstSavedORTGen, firstSavedORTDecodeToks int
-	var firstSavedORTPrefill, firstSavedORTDecode, firstSavedORTWall time.Duration
-	var warmSavedORTPrompt, warmSavedORTGen, warmSavedORTDecodeToks int
-	var warmSavedORTPrefill, warmSavedORTDecode, warmSavedORTWall time.Duration
-	var savedGoMLXCount int
-	var firstSavedGoMLXPrompt, firstSavedGoMLXGen, firstSavedGoMLXDecodeToks int
-	var firstSavedGoMLXTTFT, firstSavedGoMLXDecode, firstSavedGoMLXTotal time.Duration
-	var warmSavedGoMLXPrompt, warmSavedGoMLXGen, warmSavedGoMLXDecodeToks int
-	var warmSavedGoMLXTTFT, warmSavedGoMLXDecode, warmSavedGoMLXTotal time.Duration
+	var savedOllamaCount, savedORTCount, savedGoMLXCount int
+	var allSavedOllama, warmSavedOllama ollamaTotals
+	var allSavedORT, warmSavedORT ortTotals
+	var allSavedGoMLX, warmSavedGoMLX gomlxTotals
 
 	if *flagCPUProf != "" {
 		f, err := os.Create(*flagCPUProf)
@@ -1441,22 +1438,18 @@ func main() {
 			totalCompileCount += res.compileCount
 			gomlxText = res.text
 			decodeToks := max(res.genTokens-1, 0)
-			if count == 1 {
-				firstPromptTokens = res.promptTokens
-				firstGenTokens = res.genTokens
-				firstDecodeTokens = decodeToks
-				firstTTFT = res.ttft
-				firstDecodeTime = res.decodeTime
-				firstDecodeCPUTime = res.decodeCPUTime
-				firstTime = res.totalTime
-			} else {
-				warmPromptTokens += res.promptTokens
-				warmGenTokens += res.genTokens
-				warmDecodeTokens += decodeToks
-				warmTTFT += res.ttft
-				warmDecodeTime += res.decodeTime
-				warmDecodeCPUTime += res.decodeCPUTime
-				warmTime += res.totalTime
+			addGoMLX := func(dst *gomlxTotals) {
+				dst.promptTokens += res.promptTokens
+				dst.genTokens += res.genTokens
+				dst.decodeTokens += decodeToks
+				dst.ttft += res.ttft
+				dst.decodeTime += res.decodeTime
+				dst.decodeCPUTime += res.decodeCPUTime
+				dst.totalTime += res.totalTime
+			}
+			addGoMLX(&allGoMLX)
+			if count > *flagWarmup {
+				addGoMLX(&warmGoMLX)
 			}
 
 			var prefillTPS, decodeTPS, cpuCores float64
@@ -1484,18 +1477,16 @@ func main() {
 					prefillDur := durationFromSec(savedEx.Ollama.PrefillDurationSec)
 					decodeDur := durationFromSec(savedEx.Ollama.DecodeDurationSec)
 					wallDur := durationFromSec(savedEx.Ollama.WallDurationSec)
-					if count == 1 {
-						firstSavedOllamaPrompt = savedEx.Ollama.PromptTokens
-						firstSavedOllamaGen = savedEx.Ollama.GenTokens
-						firstSavedOllamaPrefill = prefillDur
-						firstSavedOllamaDecode = decodeDur
-						firstSavedOllamaWall = wallDur
-					} else {
-						warmSavedOllamaPrompt += savedEx.Ollama.PromptTokens
-						warmSavedOllamaGen += savedEx.Ollama.GenTokens
-						warmSavedOllamaPrefill += prefillDur
-						warmSavedOllamaDecode += decodeDur
-						warmSavedOllamaWall += wallDur
+					add := func(dst *ollamaTotals) {
+						dst.promptTokens += savedEx.Ollama.PromptTokens
+						dst.genTokens += savedEx.Ollama.GenTokens
+						dst.prefillTime += prefillDur
+						dst.decodeTime += decodeDur
+						dst.wallTime += wallDur
+					}
+					add(&allSavedOllama)
+					if count > *flagWarmup {
+						add(&warmSavedOllama)
 					}
 				} else if savedEx.ORT != nil {
 					savedORTCount++
@@ -1503,20 +1494,17 @@ func main() {
 					decodeDur := durationFromSec(savedEx.ORT.DecodeDurationSec)
 					wallDur := durationFromSec(savedEx.ORT.WallDurationSec)
 					sDecToks := max(savedEx.ORT.GenTokens-1, 0)
-					if count == 1 {
-						firstSavedORTPrompt = savedEx.ORT.PromptTokens
-						firstSavedORTGen = savedEx.ORT.GenTokens
-						firstSavedORTDecodeToks = sDecToks
-						firstSavedORTPrefill = prefillDur
-						firstSavedORTDecode = decodeDur
-						firstSavedORTWall = wallDur
-					} else {
-						warmSavedORTPrompt += savedEx.ORT.PromptTokens
-						warmSavedORTGen += savedEx.ORT.GenTokens
-						warmSavedORTDecodeToks += sDecToks
-						warmSavedORTPrefill += prefillDur
-						warmSavedORTDecode += decodeDur
-						warmSavedORTWall += wallDur
+					add := func(dst *ortTotals) {
+						dst.promptTokens += savedEx.ORT.PromptTokens
+						dst.genTokens += savedEx.ORT.GenTokens
+						dst.decodeTokens += sDecToks
+						dst.prefillTime += prefillDur
+						dst.decodeTime += decodeDur
+						dst.wallTime += wallDur
+					}
+					add(&allSavedORT)
+					if count > *flagWarmup {
+						add(&warmSavedORT)
 					}
 				} else if savedEx.GoMLX != nil {
 					savedGoMLXCount++
@@ -1524,20 +1512,17 @@ func main() {
 					decodeDur := durationFromSec(savedEx.GoMLX.DecodeDurationSec)
 					totalDur := durationFromSec(savedEx.GoMLX.TotalDurationSec)
 					sDecToks := max(savedEx.GoMLX.GenTokens-1, 0)
-					if count == 1 {
-						firstSavedGoMLXPrompt = savedEx.GoMLX.PromptTokens
-						firstSavedGoMLXGen = savedEx.GoMLX.GenTokens
-						firstSavedGoMLXDecodeToks = sDecToks
-						firstSavedGoMLXTTFT = ttftDur
-						firstSavedGoMLXDecode = decodeDur
-						firstSavedGoMLXTotal = totalDur
-					} else {
-						warmSavedGoMLXPrompt += savedEx.GoMLX.PromptTokens
-						warmSavedGoMLXGen += savedEx.GoMLX.GenTokens
-						warmSavedGoMLXDecodeToks += sDecToks
-						warmSavedGoMLXTTFT += ttftDur
-						warmSavedGoMLXDecode += decodeDur
-						warmSavedGoMLXTotal += totalDur
+					add := func(dst *gomlxTotals) {
+						dst.promptTokens += savedEx.GoMLX.PromptTokens
+						dst.genTokens += savedEx.GoMLX.GenTokens
+						dst.decodeTokens += sDecToks
+						dst.ttft += ttftDur
+						dst.decodeTime += decodeDur
+						dst.totalTime += totalDur
+					}
+					add(&allSavedGoMLX)
+					if count > *flagWarmup {
+						add(&warmSavedGoMLX)
 					}
 				}
 			}
@@ -1645,18 +1630,16 @@ func main() {
 				klog.Fatalf("Failed to generate with Ollama for example #%d: %+v", recordIdx, err)
 			}
 			ollamaText = strings.TrimSpace(ores.Response)
-			if count == 1 {
-				firstOllamaPromptTokens = ores.PromptEvalCount
-				firstOllamaGenTokens = ores.EvalCount
-				firstOllamaPrefillTime = ores.PromptEvalDuration
-				firstOllamaDecodeTime = ores.EvalDuration
-				firstOllamaWallTime = ores.WallDuration
-			} else {
-				warmOllamaPromptTokens += ores.PromptEvalCount
-				warmOllamaGenTokens += ores.EvalCount
-				warmOllamaPrefillTime += ores.PromptEvalDuration
-				warmOllamaDecodeTime += ores.EvalDuration
-				warmOllamaWallTime += ores.WallDuration
+			addOllama := func(dst *ollamaTotals) {
+				dst.promptTokens += ores.PromptEvalCount
+				dst.genTokens += ores.EvalCount
+				dst.prefillTime += ores.PromptEvalDuration
+				dst.decodeTime += ores.EvalDuration
+				dst.wallTime += ores.WallDuration
+			}
+			addOllama(&allOllama)
+			if count > *flagWarmup {
+				addOllama(&warmOllama)
 			}
 
 			if savedExOut != nil {
@@ -1700,22 +1683,18 @@ func main() {
 			}
 			ortText = ores.text
 			decodeToks := max(ores.genTokens-1, 0)
-			if count == 1 {
-				firstORTPromptTokens = ores.promptTokens
-				firstORTGenTokens = ores.genTokens
-				firstORTDecodeTokens = decodeToks
-				firstORTPrefillTime = ores.ttft
-				firstORTDecodeTime = ores.decodeTime
-				firstORTDecodeCPUTime = ores.decodeCPUTime
-				firstORTWallTime = ores.totalTime
-			} else {
-				warmORTPromptTokens += ores.promptTokens
-				warmORTGenTokens += ores.genTokens
-				warmORTDecodeTokens += decodeToks
-				warmORTPrefillTime += ores.ttft
-				warmORTDecodeTime += ores.decodeTime
-				warmORTDecodeCPUTime += ores.decodeCPUTime
-				warmORTWallTime += ores.totalTime
+			addORT := func(dst *ortTotals) {
+				dst.promptTokens += ores.promptTokens
+				dst.genTokens += ores.genTokens
+				dst.decodeTokens += decodeToks
+				dst.prefillTime += ores.ttft
+				dst.decodeTime += ores.decodeTime
+				dst.decodeCPUTime += ores.decodeCPUTime
+				dst.wallTime += ores.totalTime
+			}
+			addORT(&allORT)
+			if count > *flagWarmup {
+				addORT(&warmORT)
 			}
 
 			var prefillTPS, decodeTPS, cpuCores float64
@@ -1796,35 +1775,37 @@ func main() {
 		if *flagQuiet && count > 0 {
 			fmt.Printf("\r%s", humanize.EraseToEndOfLine)
 		}
-		// When multiple examples ran, report warm averages skipping example #1 (cold compile/pre-pack/warmup).
-		sumPromptTokens, sumGenTokens, sumDecodeTokens := warmPromptTokens, warmGenTokens, warmDecodeTokens
-		sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime := warmTTFT, warmDecodeTime, warmDecodeCPUTime, warmTime
-		sumOllamaPromptTokens, sumOllamaGenTokens := warmOllamaPromptTokens, warmOllamaGenTokens
-		sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime := warmOllamaPrefillTime, warmOllamaDecodeTime, warmOllamaWallTime
-		sumORTPromptTokens, sumORTGenTokens, sumORTDecodeTokens := warmORTPromptTokens, warmORTGenTokens, warmORTDecodeTokens
-		sumORTPrefillTime, sumORTDecodeTime, sumORTDecodeCPUTime, sumORTWallTime := warmORTPrefillTime, warmORTDecodeTime, warmORTDecodeCPUTime, warmORTWallTime
-		sumSavedOllamaPrompt, sumSavedOllamaGen := warmSavedOllamaPrompt, warmSavedOllamaGen
-		sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall := warmSavedOllamaPrefill, warmSavedOllamaDecode, warmSavedOllamaWall
-		sumSavedORTPrompt, sumSavedORTGen, sumSavedORTDecodeToks := warmSavedORTPrompt, warmSavedORTGen, warmSavedORTDecodeToks
-		sumSavedORTPrefill, sumSavedORTDecode, sumSavedORTWall := warmSavedORTPrefill, warmSavedORTDecode, warmSavedORTWall
-		sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks := warmSavedGoMLXPrompt, warmSavedGoMLXGen, warmSavedGoMLXDecodeToks
-		sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal := warmSavedGoMLXTTFT, warmSavedGoMLXDecode, warmSavedGoMLXTotal
-		warmExamples := max(count-1, 0)
-		if count == 1 {
-			sumPromptTokens, sumGenTokens, sumDecodeTokens = firstPromptTokens, firstGenTokens, firstDecodeTokens
-			sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime = firstTTFT, firstDecodeTime, firstDecodeCPUTime, firstTime
-			sumOllamaPromptTokens, sumOllamaGenTokens = firstOllamaPromptTokens, firstOllamaGenTokens
-			sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime = firstOllamaPrefillTime, firstOllamaDecodeTime, firstOllamaWallTime
-			sumORTPromptTokens, sumORTGenTokens, sumORTDecodeTokens = firstORTPromptTokens, firstORTGenTokens, firstORTDecodeTokens
-			sumORTPrefillTime, sumORTDecodeTime, sumORTDecodeCPUTime, sumORTWallTime = firstORTPrefillTime, firstORTDecodeTime, firstORTDecodeCPUTime, firstORTWallTime
-			sumSavedOllamaPrompt, sumSavedOllamaGen = firstSavedOllamaPrompt, firstSavedOllamaGen
-			sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall = firstSavedOllamaPrefill, firstSavedOllamaDecode, firstSavedOllamaWall
-			sumSavedORTPrompt, sumSavedORTGen, sumSavedORTDecodeToks = firstSavedORTPrompt, firstSavedORTGen, firstSavedORTDecodeToks
-			sumSavedORTPrefill, sumSavedORTDecode, sumSavedORTWall = firstSavedORTPrefill, firstSavedORTDecode, firstSavedORTWall
-			sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks = firstSavedGoMLXPrompt, firstSavedGoMLXGen, firstSavedGoMLXDecodeToks
-			sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal = firstSavedGoMLXTTFT, firstSavedGoMLXDecode, firstSavedGoMLXTotal
-			warmExamples = 1
+		// Report warm averages skipping the first -warmup examples (when more than -warmup examples ran).
+		sumGoMLX := warmGoMLX
+		sumOllama := warmOllama
+		sumORT := warmORT
+		sumSavedOllama := warmSavedOllama
+		sumSavedORT := warmSavedORT
+		sumSavedGoMLX := warmSavedGoMLX
+		skippedWarmup := *flagWarmup
+		warmExamples := count - skippedWarmup
+		if count <= *flagWarmup {
+			sumGoMLX = allGoMLX
+			sumOllama = allOllama
+			sumORT = allORT
+			sumSavedOllama = allSavedOllama
+			sumSavedORT = allSavedORT
+			sumSavedGoMLX = allSavedGoMLX
+			skippedWarmup = 0
+			warmExamples = count
 		}
+		sumPromptTokens, sumGenTokens, sumDecodeTokens := sumGoMLX.promptTokens, sumGoMLX.genTokens, sumGoMLX.decodeTokens
+		sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime := sumGoMLX.ttft, sumGoMLX.decodeTime, sumGoMLX.decodeCPUTime, sumGoMLX.totalTime
+		sumOllamaPromptTokens, sumOllamaGenTokens := sumOllama.promptTokens, sumOllama.genTokens
+		sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime := sumOllama.prefillTime, sumOllama.decodeTime, sumOllama.wallTime
+		sumORTPromptTokens, sumORTGenTokens, sumORTDecodeTokens := sumORT.promptTokens, sumORT.genTokens, sumORT.decodeTokens
+		sumORTPrefillTime, sumORTDecodeTime, sumORTDecodeCPUTime, sumORTWallTime := sumORT.prefillTime, sumORT.decodeTime, sumORT.decodeCPUTime, sumORT.wallTime
+		sumSavedOllamaPrompt, sumSavedOllamaGen := sumSavedOllama.promptTokens, sumSavedOllama.genTokens
+		sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall := sumSavedOllama.prefillTime, sumSavedOllama.decodeTime, sumSavedOllama.wallTime
+		sumSavedORTPrompt, sumSavedORTGen, sumSavedORTDecodeToks := sumSavedORT.promptTokens, sumSavedORT.genTokens, sumSavedORT.decodeTokens
+		sumSavedORTPrefill, sumSavedORTDecode, sumSavedORTWall := sumSavedORT.prefillTime, sumSavedORT.decodeTime, sumSavedORT.wallTime
+		sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks := sumSavedGoMLX.promptTokens, sumSavedGoMLX.genTokens, sumSavedGoMLX.decodeTokens
+		sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal := sumSavedGoMLX.ttft, sumSavedGoMLX.decodeTime, sumSavedGoMLX.totalTime
 
 		var summaryOut *savedSummary
 		if savedOut != nil {
@@ -1835,10 +1816,14 @@ func main() {
 			savedOut.Summary = summaryOut
 		}
 
-		if count > 1 {
-			fmt.Printf("=== Summary (%d warm examples, skipping #1) ===\n", count-1)
-		} else if count == 1 && (*flagQuiet || (runner != nil && (ollama != nil || ortRun != nil || teacherSaved != nil))) {
-			fmt.Printf("=== Summary (1 example) ===\n")
+		if skippedWarmup > 0 {
+			fmt.Printf("=== Summary (%d warm examples, skipping first %d) ===\n", warmExamples, skippedWarmup)
+		} else if count > 1 || (count == 1 && (*flagQuiet || (runner != nil && (ollama != nil || ortRun != nil || teacherSaved != nil)))) {
+			if count == 1 {
+				fmt.Printf("=== Summary (1 example) ===\n")
+			} else {
+				fmt.Printf("=== Summary (%d examples) ===\n", count)
+			}
 		}
 		if runner != nil {
 			var avgPrefillTPS, avgDecodeTPS, avgCPUCores float64

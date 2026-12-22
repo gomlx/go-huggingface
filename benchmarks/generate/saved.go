@@ -35,6 +35,7 @@ func (s *savedBenchmark) parsedDate() time.Time {
 type savedFlags struct {
 	Num           int    `json:"n"`
 	Example       int    `json:"ex"`
+	Warmup        int    `json:"warmup,omitempty"`
 	Dataset       string `json:"dataset,omitempty"`
 	Model         string `json:"model,omitempty"`
 	Ollama        string `json:"ollama,omitempty"`

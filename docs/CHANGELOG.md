@@ -1,6 +1,8 @@
 ## Unreleased
 
 - 2026/12/22:
+  - `benchmarks/generate`:
+    - Added `-warmup` flag (default `1`) to configure how many initial examples are excluded from summary timing averages (replacing the hardcoded 1-example warmup), and recorded `warmup` in `-save` JSON flags.
   - `internal/ollamaclient`, `benchmarks/generate`:
     - Added `ollamaclient.Client.Show` (`/api/show`) and `-ollama_raw` flag to `benchmarks/generate` to send pre-formatted raw prompts (`"raw": true`) with chat-template auto-detection (respecting `tokenizer.ggml.add_bos_token` to avoid double BOS) and matching stop tokens, recording `"ollama_raw"` in `-save` JSON flags.
   - `datasets`, `benchmarks/generate`, `benchmarks/embed`, `benchmarks/image_classification`:
