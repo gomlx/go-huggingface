@@ -110,6 +110,8 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			arch = mltransformer.ArchitectureGemma
 		case "qwen3_5", "qwen3_5_text", "qwen35":
 			arch = mltransformer.ArchitectureQwen35
+		case "muse_glimmer", "muse_glimmer_text", "muse-glimmer":
+			arch = mltransformer.ArchitectureMuseGlimmer
 		default:
 			arch = mltransformer.ArchitectureGemma3
 		}
@@ -132,6 +134,33 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 		if m.Config.ModelType == "gemma4" || m.Config.ModelType == "gemma4_text" {
 			tm.WithRMSNormOffset(0.0)
 			tm.WithQueryKeyScale(1.0)
+		}
+		if arch == mltransformer.ArchitectureMuseGlimmer {
+			// Muse Glimmer uses scaleless RMSNorm on token embeddings (no sqrt(hidden_size) scaling),
+			// distinct post_norm_eps (default 1e-8) on post-attention/post-FFN sandwich norms,
+			// final RMSNorm without +1 offset, and final logit scaling before tanh softcapping.
+			postNormEps := m.Config.PostNormEps
+			if postNormEps == 0 {
+				postNormEps = 1e-8
+			}
+			tm.WithScalingOfTokenEmbeddings(false).
+				WithEmbedNormalization(layers.NormalizationRMSNorm).
+				WithEmbedNormScaleless(true).
+				WithPostNormEpsilon(postNormEps).
+				WithFinalNormOffset(0.0).
+				WithFinalLogitScale(m.Config.OutputMultiplier)
+			if m.isGGUF {
+				// llama.cpp GGUF conversion bakes +1 into sandwich norm weights and synthesizes
+				// attn_q_norm = qk_scale_factor (3.87) and attn_k_norm = 1.0.
+				tm.WithRMSNormOffset(0.0).
+					WithQKNormScaleless(false)
+			} else {
+				tm.WithRMSNormOffset(1.0).
+					WithQKNormScaleless(true)
+				if m.Config.QKScaleFactor > 0 && headDim > 0 {
+					tm.WithQueryKeyScale(m.Config.QKScaleFactor / math.Sqrt(float64(headDim)))
+				}
+			}
 		}
 		if arch == mltransformer.ArchitectureQwen35 {
 			if m.isGGUF {
@@ -226,7 +255,40 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			tm.WithLayerTypes(layerTypes)
 		}
 
-		if len(m.Config.RoPEParameters) > 0 {
+		if arch == mltransformer.ArchitectureMuseGlimmer {
+			// Muse Glimmer uses iRoPE: sliding_attention layers apply RoPE (interleaved in GGUF,
+			// NEOX split-half in HuggingFace safetensors), while full_attention layers use NoPE
+			// (no positional encoding). Leave default posEncoder nil and assign per-layer RoPE
+			// only to layers with non-zero theta.
+			swaTheta := m.Config.RoPELocalBaseFreq
+			if swaTheta == 0 {
+				swaTheta = ropeTheta
+			}
+			ropeCache := make(map[float64]*pos.RoPE)
+			getMuseRoPE := func(theta float64) *pos.RoPE {
+				if r, ok := ropeCache[theta]; ok {
+					return r
+				}
+				r := pos.NewRoPE(theta)
+				if m.isGGUF {
+					r.WithInterleaved(true)
+				}
+				ropeCache[theta] = r
+				return r
+			}
+			tm.WithPositionalEncoder(nil)
+			for i := range m.Config.NumHiddenLayers {
+				var theta float64
+				if i < len(m.Config.LayerRoPETheta) {
+					theta = m.Config.LayerRoPETheta[i]
+				} else if i < len(m.Config.LayerTypes) && m.Config.LayerTypes[i] == "sliding_attention" {
+					theta = swaTheta
+				}
+				if theta > 0 {
+					tm.WithLayerPositionalEncoder(i, getMuseRoPE(theta))
+				}
+			}
+		} else if len(m.Config.RoPEParameters) > 0 {
 			var fullRope, slidingRope *pos.RoPE
 			if fp, ok := m.Config.RoPEParameters["full_attention"]; ok && fp.RopeTheta > 0 {
 				fDim := m.Config.GlobalHeadDim

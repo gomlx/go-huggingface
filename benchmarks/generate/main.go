@@ -67,6 +67,17 @@ func detectChatTemplate(tok tokenizers.Tokenizer) chatTemplate {
 	if !ok {
 		return chatTemplate{}
 	}
+	if _, hasStart := ttid.TokenToID("<|start|>"); hasStart {
+		if _, hasMsg := ttid.TokenToID("<|message|>"); hasMsg {
+			if _, hasEot := ttid.TokenToID("<|eot|>"); hasEot {
+				return chatTemplate{
+					prefix:    "<|start|>user<|message|>",
+					suffix:    "<|eot|><|start|>assistant to=user<|message|>",
+					stopToken: "<|eot|>",
+				}
+			}
+		}
+	}
 	if _, hasStart := ttid.TokenToID("<|turn>"); hasStart {
 		if _, hasEnd := ttid.TokenToID("<turn|>"); hasEnd {
 			return chatTemplate{
@@ -207,7 +218,7 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 		prefixIDs = tokenizer.Encode(tmpl.prefix)
 	}
 	if tmpl.suffix != "" {
-		suffixIDs = tokenizer.Encode(tmpl.suffix)
+		suffixIDs = encodeWithoutSpecialTokens(tokenizer, tmpl.suffix)
 	}
 
 	fmt.Println()
@@ -258,7 +269,12 @@ func formatUserPrompt(record dolly.Record) string {
 }
 
 func (r *generatorRunner) encodePrompt(record dolly.Record, maxPromptTokens int) []int {
-	bodyIDs := r.tokenizer.Encode(formatUserPrompt(record))
+	var bodyIDs []int
+	if len(r.prefixIDs) > 0 {
+		bodyIDs = encodeWithoutSpecialTokens(r.tokenizer, formatUserPrompt(record))
+	} else {
+		bodyIDs = r.tokenizer.Encode(formatUserPrompt(record))
+	}
 
 	if maxPromptTokens > 0 {
 		overhead := len(r.prefixIDs) + len(r.suffixIDs)

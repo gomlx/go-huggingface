@@ -168,6 +168,45 @@ func (m *Model) applyGGUFMetadata(f *gguf.File) {
 	if m.Config.RoPETheta == 0 {
 		m.Config.RoPETheta = getFloat("rope.freq_base")
 	}
+	if m.Config.RoPELocalBaseFreq == 0 {
+		m.Config.RoPELocalBaseFreq = getFloat("rope.freq_base_swa")
+	}
+	if m.Config.SlidingWindow == 0 {
+		m.Config.SlidingWindow = getInt("attention.sliding_window")
+	}
+	if m.Config.FinalLogitSoftcapping == 0 {
+		m.Config.FinalLogitSoftcapping = getFloat("final_logit_softcapping")
+	}
+	if m.Config.OutputMultiplier == 0 {
+		m.Config.OutputMultiplier = getFloat("logit_scale")
+	}
+	if arch == "muse-glimmer" && m.Config.PostNormEps == 0 {
+		m.Config.PostNormEps = 1e-8
+	}
+	if len(m.Config.LayerTypes) == 0 && arch != "" {
+		if kv, ok := f.GetKeyValue(arch + ".attention.sliding_window_pattern"); ok {
+			if pattern, isBools := kv.Raw().([]bool); isBools && len(pattern) > 0 {
+				m.Config.LayerTypes = make([]string, len(pattern))
+				swaTheta := m.Config.RoPELocalBaseFreq
+				if swaTheta == 0 {
+					swaTheta = m.Config.RoPETheta
+				}
+				if arch == "muse-glimmer" && len(m.Config.LayerRoPETheta) == 0 {
+					m.Config.LayerRoPETheta = make([]float64, len(pattern))
+				}
+				for i, isSWA := range pattern {
+					if isSWA {
+						m.Config.LayerTypes[i] = "sliding_attention"
+						if i < len(m.Config.LayerRoPETheta) {
+							m.Config.LayerRoPETheta[i] = swaTheta
+						}
+					} else {
+						m.Config.LayerTypes[i] = "full_attention"
+					}
+				}
+			}
+		}
+	}
 	if m.Config.FullAttentionInterval == 0 {
 		m.Config.FullAttentionInterval = getInt("full_attention_interval")
 	}
@@ -680,9 +719,15 @@ func mapGGUFTensorName(ggufName string, isBert, isLinearAttn bool) (scopePath []
 				return []string{layerScope, "linear_attn", "in_proj_qkv", "dense"}, "biases", true
 			}
 		case "attn_gate.weight":
-			return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "weights", true
+			if isLinearAttn {
+				return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "weights", true
+			}
+			return []string{layerScope, "self_attn", "MultiHeadAttention", "gate", "dense"}, "weights", true
 		case "attn_gate.bias":
-			return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "biases", true
+			if isLinearAttn {
+				return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "biases", true
+			}
+			return []string{layerScope, "self_attn", "MultiHeadAttention", "gate", "dense"}, "biases", true
 		case "ssm_alpha.weight":
 			return []string{layerScope, "linear_attn", "in_proj_a", "dense"}, "weights", true
 		case "ssm_alpha.bias":

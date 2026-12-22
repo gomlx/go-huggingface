@@ -1,5 +1,14 @@
 ## Unreleased
 
+- 2026/12/22:
+  - `models/gguf`, `models/safetensors`, `models/transformer`, `tokenizers/hftokenizer`, `benchmarks/generate`:
+    - Added full support for `meta-models/Muse-Glimmer-1.5-30B-GGUF` (INT4 `Q4_K` GGUF) and `meta-models/Muse-Glimmer-1.5-30B-NVFP4` (NVIDIA ModelOpt NVFP4 safetensors):
+      - `models/gguf`: excluded auxiliary speculative drafter files (`dflash*`) in `SelectGGUFFile` / `SelectGGUFFileForVariant` and added `"Q4_K"` to `DefaultGGUFQuantPreference`.
+      - `tokenizers/hftokenizer`: added `inkling2` GGUF BPE pre-tokenizer (`tokenizer.ggml.pre = "inkling2"`).
+      - `models/safetensors`: added `TensorReader.ReadTensorRawBytes` for host-side decoding of quantized scale dtypes such as `F8_E4M3`.
+      - `models/transformer`: added ModelOpt NVFP4 loader (`nvfp4.go`) folding `F8_E4M3` block scales and per-tensor `weight_scale_2` into `BFloat16` (or `Float32` under `ForceFloat32`) scales attached as `compute.QuantFP4` (`BlockSize=16`, `PackedDType=Uint4`), plus `muse_glimmer` / `muse-glimmer` config, GGUF metadata (`sliding_window_pattern`, `logit_scale`, `final_logit_softcapping`, `attn_gate.weight` for self-attention, interleaved RoPE on sliding layers / NoPE on global layers), and `ArchitectureMuseGlimmer` wiring.
+      - `benchmarks/generate`: added Muse Glimmer chat template (`<|start|>user<|message|>` / `<|eot|><|start|>assistant to=user<|message|>`) and prevented duplicate BOS token insertion when encoding prompt body/suffix segments.
+
 - 2026/12/20:
   - `hub`, `internal/downloader`, `datasets`, `cmd/hubinfo`:
     - Added ModelScope Hub support (`www.modelscope.ai` and `www.modelscope.cn`) to `hub.Repo` via an internal `remoteProvider` abstraction (`hub/provider.go`, `hub/provider_hf.go`, `hub/provider_modelscope.go`), keeping `*hub.Repo` backwards-compatible.

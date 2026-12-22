@@ -270,6 +270,7 @@ func (m *Model) detectCausalMask() bool {
 	// 3. Known decoder types:
 	switch modelType {
 	case "gemma", "gemma2", "gemma3", "gemma3_text", "gemma4", "gemma4_text",
+		"muse_glimmer", "muse_glimmer_text", "muse-glimmer",
 		"llama", "mistral", "qwen", "qwen2", "qwen3", "qwen3_5", "qwen3_5_text", "qwen35",
 		"gpt2", "gpt_neox", "opt", "phi", "phi3", "starcoder", "starcoder2", "falcon", "deepseek":
 		return true
@@ -316,6 +317,9 @@ func (m *Model) LoadStore(backend compute.Backend, store *model.Store) error {
 func (m *Model) LoadStoreFiltered(backend compute.Backend, store *model.Store, filterFn func(path string) bool) error {
 	if m.isGGUF {
 		return m.loadStoreGGUF(backend, store, filterFn)
+	}
+	if m.isNVFP4() {
+		return m.loadStoreNVFP4(backend, store, filterFn)
 	}
 	var totalParams int64
 	var totalBytes int64
@@ -644,6 +648,8 @@ func mapTensorName(safetensorsName string) (scopePath []string, varName string, 
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "value", "dense"}, "weights", true
 		case "o_proj.weight":
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "output", "dense"}, "weights", true
+		case "gate_proj.weight":
+			return []string{layerScope, "self_attn", "MultiHeadAttention", "gate", "dense"}, "weights", true
 		case "q_norm.weight":
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "query", "rms_norm"}, "scale", true
 		case "k_norm.weight":
