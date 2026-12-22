@@ -1,6 +1,8 @@
 ## Unreleased
 
 - 2026/12/22:
+  - `internal/ollamaclient`, `benchmarks/generate`:
+    - Added `ollamaclient.Client.Show` (`/api/show`) and `-ollama_raw` flag to `benchmarks/generate` to send pre-formatted raw prompts (`"raw": true`) with chat-template auto-detection (respecting `tokenizer.ggml.add_bos_token` to avoid double BOS) and matching stop tokens, recording `"ollama_raw"` in `-save` JSON flags.
   - `datasets`, `benchmarks/generate`, `benchmarks/embed`, `benchmarks/image_classification`:
     - Added [`datasets/swebench`](../datasets/swebench) (`package swebench`) with generated Parquet schema (`gen_schema.go`) for `princeton-nlp/SWE-bench_Verified`.
     - Moved pre-generated example dataset schema packages from `examples/{msmarco,dolly,ImageNet21K}` to `datasets/{msmarco,dolly,imagenet21k}` and updated all internal imports and documentation.

@@ -1,0 +1,787 @@
+{
+  "created_at": "2026-12-22T18:53:26+01:00",
+  "flags": {
+    "n": 50,
+    "ex": 1,
+    "dataset": "dolly",
+    "ollama": "muse-glimmer-1.5:30b-nodraft",
+    "ollama_host": "http://localhost:11434",
+    "ollama_version": "0.40.25",
+    "ollama_raw": true,
+    "prompt_tokens": 1024,
+    "gen_tokens": 128,
+    "system_prompt": "You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: 2026-12-22.\n\nReasoning strength: 512.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".",
+    "donate_store": true,
+    "mmap": false,
+    "force_f32": false
+  },
+  "summary": {
+    "examples_count": 50,
+    "warm_examples": 49,
+    "ollama": {
+      "prompt_tokens": 12724,
+      "gen_tokens": 4409,
+      "prefill_duration_sec": 3.3641579999999998,
+      "prefill_tok_per_sec": 3782.2242593837746,
+      "decode_duration_sec": 47.837044,
+      "decode_tok_per_sec": 92.16706617574448,
+      "wall_duration_sec": 51.420834956
+    }
+  },
+  "examples": {
+    "1": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Virgin Australia started operating on **31 August 2000** as Virgin Blue, with two aircraft on a single route.",
+        "done_reason": "stop",
+        "prompt_tokens": 269,
+        "gen_tokens": 25,
+        "prefill_duration_sec": 0.028068,
+        "prefill_tok_per_sec": 9583.867749750605,
+        "decode_duration_sec": 0.264793,
+        "decode_tok_per_sec": 94.41337195469669,
+        "wall_duration_sec": 0.296380498,
+        "load_duration_sec": 0.000492134
+      }
+    },
+    "10": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "John Moses Browning (1855–1926) was an American firearms designer, inventor, and engineer who is widely regarded as one of the most influential and successful gun designers in history.\n\nBorn in Ogden, Utah, he began working in his father's gun shop as a child and built his first firearm at age 13. By age 24, he had received his first U.S. patent, and over his lifetime he was granted 128 patents for firearms, cartridges, and mechanisms.\n\nBrowning pioneered the development of modern repeating, semi-automatic, and automatic firearms. His key innovations included:\n\n* **The telescoping bolt",
+        "done_reason": "length",
+        "prompt_tokens": 566,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.138682,
+        "prefill_tok_per_sec": 4081.279473904328,
+        "decode_duration_sec": 1.4014769999999999,
+        "decode_tok_per_sec": 91.33221594075394,
+        "wall_duration_sec": 1.54684215,
+        "load_duration_sec": 0.000560934
+      }
+    },
+    "11": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "Thomas Jefferson (April 13, 1743 – July 4, 1826) was an American statesman, diplomat, lawyer, architect, philosopher, and Founding Father who served as the third president of the United States from 1801 to 1809. Among the Committee of Five charged by the Second Continental Congress with authoring the Declaration of Independence, Jefferson was the Declaration's primary author. Following the American Revolutionary War and prior to becoming the nation's third president in 1801, Jefferson was the first United States secretary of state under George Washington and then the nation's second vice president under John Adams.",
+        "done_reason": "stop",
+        "prompt_tokens": 286,
+        "gen_tokens": 125,
+        "prefill_duration_sec": 0.069547,
+        "prefill_tok_per_sec": 4112.3269156110255,
+        "decode_duration_sec": 1.360454,
+        "decode_tok_per_sec": 91.88109263525264,
+        "wall_duration_sec": 1.437911497,
+        "load_duration_sec": 0.000554475
+      }
+    },
+    "12": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Kyle Van Zyl was playing against **Boland U21** when he scored 36 of his team's 61 points.\n\nThe match was the opening match of the 2012 Under-21 Provincial Championship, where Eastern Province U21 defeated Boland U21 61–3.",
+        "done_reason": "stop",
+        "prompt_tokens": 326,
+        "gen_tokens": 58,
+        "prefill_duration_sec": 0.07849,
+        "prefill_tok_per_sec": 4153.395336985603,
+        "decode_duration_sec": 0.626187,
+        "decode_tok_per_sec": 92.62408833144092,
+        "wall_duration_sec": 0.710954789,
+        "load_duration_sec": 0.000686916
+      }
+    },
+    "13": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "arts, fashion, media, film, television, and finance",
+        "done_reason": "stop",
+        "prompt_tokens": 481,
+        "gen_tokens": 13,
+        "prefill_duration_sec": 0.107653,
+        "prefill_tok_per_sec": 4468.059413114358,
+        "decode_duration_sec": 0.132696,
+        "decode_tok_per_sec": 97.9682884186411,
+        "wall_duration_sec": 0.248885906,
+        "load_duration_sec": 0.000377593
+      }
+    },
+    "14": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "A **polygon** is a closed, two-dimensional shape made up of straight line segments joined end-to-end.\n\nEach line segment is called a **side** (or edge), and the points where the sides meet are called **vertices** (singular: vertex).\n\n### Key properties:\n\n* **Closed:** The shape forms a loop — the last side connects back to the first.\n* **Straight sides:** All sides are straight lines, not curves.\n* **At least 3 sides:** A polygon must have 3 or more sides.\n* **Non-self-intersecting (for simple polygons):** The sides do not cross each other.",
+        "raw_response": "A **polygon** is a closed, two-dimensional shape made up of straight line segments joined end-to-end.\n\nEach line segment is called a **side** (or edge), and the points where the sides meet are called **vertices** (singular: vertex).\n\n### Key properties:\n\n* **Closed:** The shape forms a loop — the last side connects back to the first.\n* **Straight sides:** All sides are straight lines, not curves.\n* **At least 3 sides:** A polygon must have 3 or more sides.\n* **Non-self-intersecting (for simple polygons):** The sides do not cross each other.\n\n",
+        "done_reason": "length",
+        "prompt_tokens": 160,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.043997,
+        "prefill_tok_per_sec": 3636.6115871536695,
+        "decode_duration_sec": 1.391462,
+        "decode_tok_per_sec": 91.98957643112065,
+        "wall_duration_sec": 1.441870441,
+        "load_duration_sec": 0.000475964
+      }
+    },
+    "15": {
+      "category": "general_qa",
+      "ollama": {
+        "text": "Great question — running is one of the best ways to get started with exercise, but the key is starting *slow* and building gradually to avoid injury.\n\n### 1. Start with a Walk-Run Program\nDon't try to run continuously right away. Use intervals:\n\n**Weeks 1-2:** Walk 5 minutes, run 1 minute, repeat for 20-30 minutes total\n**Weeks 3-4:** Walk 4 minutes, run 2 minutes, repeat for 20-30 minutes\n**Weeks 5-6:** Walk 2 minutes, run 3 minutes, repeat for 30-40",
+        "done_reason": "length",
+        "prompt_tokens": 161,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.044215,
+        "prefill_tok_per_sec": 3641.2982019676583,
+        "decode_duration_sec": 1.391774,
+        "decode_tok_per_sec": 91.96895472971904,
+        "wall_duration_sec": 1.438821685,
+        "load_duration_sec": 0.000392563
+      }
+    },
+    "16": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Michelle MacLaren directed two episodes of season four of Game of Thrones:\n\n* **Episode 4: \"The Door\"** - Wait, that's season 5. Let me correct myself.\n\nActually, Michelle MacLaren directed two episodes of season four:\n\n* **Episode 4: \"The Watchers on the Wall\"** - Season 4, Episode 4\n* **Episode 5: \"The First of His Name\"** - Wait, that's season 5. Let me correct myself again.\n\nLet me think again. Michelle MacLaren directed two episodes of season four:\n\n* **Episode 4: \"The Watchers",
+        "done_reason": "length",
+        "prompt_tokens": 170,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.04641,
+        "prefill_tok_per_sec": 3663.003663003663,
+        "decode_duration_sec": 1.392005,
+        "decode_tok_per_sec": 91.95369269506935,
+        "wall_duration_sec": 1.4411965549999999,
+        "load_duration_sec": 0.000417744
+      }
+    },
+    "17": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "Process mining is a family of techniques that combines **data science and process management** to analyze operational processes using event logs.\n\nIts goal is to turn raw event data into insights and actions — showing what people, machines, and organizations are *really* doing, not just what was designed.\n\n### How it works\n\nProcess mining starts from **event data**. The input is an **event log**, which views a process from a particular angle.\n\nEach event in the log should contain at minimum:\n\n1.  **Case ID** - a unique identifier for a particular process instance\n2.  **Activity** - a description of the event that is",
+        "done_reason": "length",
+        "prompt_tokens": 396,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.092911,
+        "prefill_tok_per_sec": 4262.143341477328,
+        "decode_duration_sec": 1.3952689999999999,
+        "decode_tok_per_sec": 91.7385823092178,
+        "wall_duration_sec": 1.4930821939999999,
+        "load_duration_sec": 0.000466795
+      }
+    },
+    "18": {
+      "category": "brainstorming",
+      "ollama": {
+        "text": "Here are some unique curtain tie backs that you can make yourself:\n\n**1. Rope and Wood Bead Tie Backs**\nA classic look with a natural, coastal feel. Use thick jute or cotton rope, add large wooden beads, and secure with a magnetic clasp or a loop-and-button closure.\n\n**2. Ribbon and Fabric Tie Backs**\nUse wide satin, velvet, or patterned fabric ribbon. Fold it into a loop and secure the ends with a decorative button, brooch, or a small wooden toggle. This works great for bedrooms and nurseries.\n\n**3. Leather Strap Tie Backs**\nCut",
+        "done_reason": "length",
+        "prompt_tokens": 168,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.046337,
+        "prefill_tok_per_sec": 3625.6123616116706,
+        "decode_duration_sec": 1.3916520000000001,
+        "decode_tok_per_sec": 91.97701724281644,
+        "wall_duration_sec": 1.444662725,
+        "load_duration_sec": 0.000447744
+      }
+    },
+    "19": {
+      "category": "summarization",
+      "ollama": {
+        "text": "A **dispersive prism** is an optical prism used to separate (disperse) light into its spectral components — the colors of the rainbow.\n\nWhen a beam of white light passes through it, different wavelengths are refracted by different amounts because the prism material's refractive index depends on wavelength. This property is called **dispersion**.\n\n* Longer wavelengths (red light) are deviated less.\n* Shorter wavelengths (blue/violet light) are deviated more.\n\nThis effect was famously used by Sir Isaac Newton to show that white light is not pure, but a mixture of different colors.",
+        "done_reason": "stop",
+        "prompt_tokens": 279,
+        "gen_tokens": 120,
+        "prefill_duration_sec": 0.070067,
+        "prefill_tok_per_sec": 3981.9030356658623,
+        "decode_duration_sec": 1.304977,
+        "decode_tok_per_sec": 91.95564366268523,
+        "wall_duration_sec": 1.378102798,
+        "load_duration_sec": 0.000464014
+      }
+    },
+    "2": {
+      "category": "classification",
+      "ollama": {
+        "text": "Tope\n\nTope is a species of fish — a shark, *Galeorhinus galeus* (also known as the school shark). Rope is not a fish; it's a type of rope, a material made from twisted fibers.\n\nWait, I need to correct myself. Rope is also a species of fish — a type of shark, *Chiloscyllium punctatum* (also known as the brown-banded bamboo shark).",
+        "done_reason": "stop",
+        "prompt_tokens": 166,
+        "gen_tokens": 93,
+        "prefill_duration_sec": 0.057325,
+        "prefill_tok_per_sec": 2895.769733972961,
+        "decode_duration_sec": 1.007608,
+        "decode_tok_per_sec": 92.29779835015204,
+        "wall_duration_sec": 1.068173583,
+        "load_duration_sec": 0.000566554
+      }
+    },
+    "20": {
+      "category": "classification",
+      "ollama": {
+        "text": "**Cantaro** - Percussion\n**Gudok** - String",
+        "done_reason": "stop",
+        "prompt_tokens": 168,
+        "gen_tokens": 16,
+        "prefill_duration_sec": 0.046692,
+        "prefill_tok_per_sec": 3598.04677460807,
+        "decode_duration_sec": 0.165284,
+        "decode_tok_per_sec": 96.80307833789115,
+        "wall_duration_sec": 0.218086849,
+        "load_duration_sec": 0.000454324
+      }
+    },
+    "21": {
+      "category": "brainstorming",
+      "ollama": {
+        "text": "Here are the top 5 golf equipment company names:\n\n1. **Titleist**\n2. **Callaway**\n3. **TaylorMade**\n4. **TaylorMade** (duplicate? No)\n5. **TaylorMade** (duplicate? No)\n\nWait, I need to correct myself. Let me give you a correct list:\n\n1. **Titleist**\n2. **Callaway**\n3. **TaylorMade**\n4. **Ping**\n5. **Cobra**\n\nThat's the top 5.",
+        "done_reason": "stop",
+        "prompt_tokens": 166,
+        "gen_tokens": 103,
+        "prefill_duration_sec": 0.04618,
+        "prefill_tok_per_sec": 3594.6297098310956,
+        "decode_duration_sec": 1.117675,
+        "decode_tok_per_sec": 92.15559084707093,
+        "wall_duration_sec": 1.166401644,
+        "load_duration_sec": 0.000330493
+      }
+    },
+    "22": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "The individual with the most Olympic gold medals in the history of the games is **Michael Phelps**.\n\nMichael Phelps, the American swimmer, has won **23 gold medals** (and 3 silver medals, for a total of 28 medals) across five Olympic Games: Athens 2004, Beijing 2008, London 2012, and Rio 2016.\n\nWait, that's four. Let me correct: Athens 2004, Beijing 2008, London 2012, and Rio 2016.\n\nWait, that's four. Let me correct: Athens 2004, Beijing 2008, London",
+        "raw_response": "The individual with the most Olympic gold medals in the history of the games is **Michael Phelps**.\n\nMichael Phelps, the American swimmer, has won **23 gold medals** (and 3 silver medals, for a total of 28 medals) across five Olympic Games: Athens 2004, Beijing 2008, London 2012, and Rio 2016.\n\nWait, that's four. Let me correct: Athens 2004, Beijing 2008, London 2012, and Rio 2016.\n\nWait, that's four. Let me correct: Athens 2004, Beijing 2008, London ",
+        "done_reason": "length",
+        "prompt_tokens": 171,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.046846,
+        "prefill_tok_per_sec": 3650.258293130684,
+        "decode_duration_sec": 1.3926720000000001,
+        "decode_tok_per_sec": 91.90965281128649,
+        "wall_duration_sec": 1.442530656,
+        "load_duration_sec": 0.000535295
+      }
+    },
+    "23": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Johannes Vermeer",
+        "done_reason": "stop",
+        "prompt_tokens": 167,
+        "gen_tokens": 5,
+        "prefill_duration_sec": 0.046596,
+        "prefill_tok_per_sec": 3583.9986264915447,
+        "decode_duration_sec": 0.045061,
+        "decode_tok_per_sec": 110.96069772086727,
+        "wall_duration_sec": 0.094527268,
+        "load_duration_sec": 0.000462854
+      }
+    },
+    "24": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "When the sun goes down, the sky gets dark, and the stars come out.",
+        "done_reason": "stop",
+        "prompt_tokens": 163,
+        "gen_tokens": 18,
+        "prefill_duration_sec": 0.046167,
+        "prefill_tok_per_sec": 3530.66042844456,
+        "decode_duration_sec": 0.187048,
+        "decode_tok_per_sec": 96.23198323425004,
+        "wall_duration_sec": 0.236165516,
+        "load_duration_sec": 0.000428623
+      }
+    },
+    "25": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "A verb is a word that expresses an action, state, or occurrence.\n\nExamples:\n* **Action:** *run, eat, sleep, write*\n* **State:** *be, seem, seem, appear*\n* **Occurrence:** *happen, occur, rain*\n\nVerbs are one of the eight parts of speech, and they typically change form to show tense, person, and number (e.g., *walk, walks, walked, walking*).",
+        "done_reason": "stop",
+        "prompt_tokens": 160,
+        "gen_tokens": 95,
+        "prefill_duration_sec": 0.046051,
+        "prefill_tok_per_sec": 3474.4088076263274,
+        "decode_duration_sec": 1.029048,
+        "decode_tok_per_sec": 92.31833694832505,
+        "wall_duration_sec": 1.0778470470000001,
+        "load_duration_sec": 0.000520884
+      }
+    },
+    "26": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "Based on the provided context:\n\n**Owner of Lamborghini:**\nThe Volkswagen Group, through its subsidiary Audi.\n\n**Lamborghini Motorsport Division (Squadra Corse) Huracán Cars:**\n\n**GT3 and Super Trofeo Cars:**\n* Huracán LP 620-2 Super Trofeo EVO\n* Huracán LP 620-2 Super Trofeo EVO2\n* Huracán Super Trofeo GT2\n* Huracán GT3\n* Huracán GT3 Evo\n* Huracán GT3 Evo 2",
+        "done_reason": "stop",
+        "prompt_tokens": 1154,
+        "gen_tokens": 106,
+        "prefill_duration_sec": 0.253752,
+        "prefill_tok_per_sec": 4547.74740691699,
+        "decode_duration_sec": 1.164045,
+        "decode_tok_per_sec": 91.06177166690291,
+        "wall_duration_sec": 1.4245068,
+        "load_duration_sec": 0.000606895
+      }
+    },
+    "27": {
+      "category": "classification",
+      "ollama": {
+        "text": "The following are useful for transportation:\n\n* **a train**\n* **a plane**\n* **a bicycle**\n* **a scooter**\n\nThe others — a glass of wine, a lamp, an iced cube tray, and an apple — are not used for transportation.",
+        "done_reason": "stop",
+        "prompt_tokens": 193,
+        "gen_tokens": 55,
+        "prefill_duration_sec": 0.053396,
+        "prefill_tok_per_sec": 3614.502959023148,
+        "decode_duration_sec": 0.590881,
+        "decode_tok_per_sec": 93.08134802100592,
+        "wall_duration_sec": 0.655295016,
+        "load_duration_sec": 0.000424344
+      }
+    },
+    "28": {
+      "category": "classification",
+      "ollama": {
+        "text": "**Panduri** - String instrument\n\n**Zurna** - Woodwind instrument",
+        "done_reason": "stop",
+        "prompt_tokens": 169,
+        "gen_tokens": 17,
+        "prefill_duration_sec": 0.046643,
+        "prefill_tok_per_sec": 3623.2660849430786,
+        "decode_duration_sec": 0.176234,
+        "decode_tok_per_sec": 96.4626576029597,
+        "wall_duration_sec": 0.225773185,
+        "load_duration_sec": 0.000467574
+      }
+    },
+    "29": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "The average lifespan of a Golden Retriever is **12 to 13 years**.",
+        "done_reason": "stop",
+        "prompt_tokens": 237,
+        "gen_tokens": 17,
+        "prefill_duration_sec": 0.066045,
+        "prefill_tok_per_sec": 3588.4624119918235,
+        "decode_duration_sec": 0.176323,
+        "decode_tok_per_sec": 96.4139675481928,
+        "wall_duration_sec": 0.245169054,
+        "load_duration_sec": 0.000358323
+      }
+    },
+    "3": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Camels survive for long without water because of several adaptations:\n\n1.  **Water-efficient kidneys:** Their kidneys produce very concentrated urine, minimizing water loss.\n2.  **Water-efficient digestion:** Their stomachs can absorb water from food, and they can go without food for long periods.\n3.  **Humps:** Their humps store fat, not water. When they break down fat, they produce metabolic water.\n4.  **Temperature regulation:** Camels allow their body temperature to rise during the day (up to 41°C / 106°F) and cool at night, reducing the need to sweat.\n5.",
+        "raw_response": "Camels survive for long without water because of several adaptations:\n\n1.  **Water-efficient kidneys:** Their kidneys produce very concentrated urine, minimizing water loss.\n2.  **Water-efficient digestion:** Their stomachs can absorb water from food, and they can go without food for long periods.\n3.  **Humps:** Their humps store fat, not water. When they break down fat, they produce metabolic water.\n4.  **Temperature regulation:** Camels allow their body temperature to rise during the day (up to 41°C / 106°F) and cool at night, reducing the need to sweat.\n5. ",
+        "done_reason": "length",
+        "prompt_tokens": 165,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.056871,
+        "prefill_tok_per_sec": 2901.3029487788153,
+        "decode_duration_sec": 1.390347,
+        "decode_tok_per_sec": 92.06334821451048,
+        "wall_duration_sec": 1.450256874,
+        "load_duration_sec": 0.000506194
+      }
+    },
+    "30": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Louis Bonaparte",
+        "done_reason": "stop",
+        "prompt_tokens": 165,
+        "gen_tokens": 4,
+        "prefill_duration_sec": 0.046342,
+        "prefill_tok_per_sec": 3560.485089120021,
+        "decode_duration_sec": 0.033975,
+        "decode_tok_per_sec": 117.7336276674025,
+        "wall_duration_sec": 0.083182791,
+        "load_duration_sec": 0.000448714
+      }
+    },
+    "31": {
+      "category": "general_qa",
+      "ollama": {
+        "text": "PlayStation vs Xbox — there's no single \"best,\" it depends on what you want:\n\n**PlayStation (PS5)**\n* **Best for:** Exclusive games, graphics, and immersion. Sony's first-party studios (Naughty Dog, Santa Monica, God of War, Spider-Man, Horizon, Ghost of Tsushima) are consistently top-tier.\n* **Best for:** Solo / story-driven experiences.\n* **Best for:** DualSense controller with haptic feedback and adaptive triggers.\n* **Best for:** PSVR2 for VR.\n\n**Xbox Series X|S**\n* **Best for:** Value and Game Pass. Xbox Game Pass",
+        "done_reason": "length",
+        "prompt_tokens": 162,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.046064,
+        "prefill_tok_per_sec": 3516.8461271274746,
+        "decode_duration_sec": 1.3921839999999999,
+        "decode_tok_per_sec": 91.94186975284877,
+        "wall_duration_sec": 1.4407766610000001,
+        "load_duration_sec": 0.000336053
+      }
+    },
+    "32": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Paul Newman",
+        "done_reason": "stop",
+        "prompt_tokens": 166,
+        "gen_tokens": 3,
+        "prefill_duration_sec": 0.05337,
+        "prefill_tok_per_sec": 3110.3616263818626,
+        "decode_duration_sec": 0.023285,
+        "decode_tok_per_sec": 128.83830792355593,
+        "wall_duration_sec": 0.079599679,
+        "load_duration_sec": 0.000582465
+      }
+    },
+    "33": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Syd Barrett left Pink Floyd because of his deteriorating mental health, primarily schizophrenia and drug use.\n\nBarrett was the founder and original frontman/guitarist of the Pink Floyd. He was a founder member, and his psychedelic, whimsical songwriting defined the early Pink Floyd sound on albums like *The Piper at the Gates of Dawn* (1967) and *The Pink Floyd Sound* (1967).\n\nHe was heavily involved in drug use, particularly LSD, and his behavior became increasingly erratic and unpredictable. He began missing rehearsals and gigs, missing cues, and his performance deteriorated. By 1968",
+        "done_reason": "length",
+        "prompt_tokens": 164,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.046341,
+        "prefill_tok_per_sec": 3538.982758248635,
+        "decode_duration_sec": 1.391718,
+        "decode_tok_per_sec": 91.97265537989736,
+        "wall_duration_sec": 1.440871772,
+        "load_duration_sec": 0.000519604
+      }
+    },
+    "34": {
+      "category": "general_qa",
+      "ollama": {
+        "text": "REST API is a type of API that uses HTTP methods (GET, POST, PUT, DELETE) to interact with resources identified by URLs.\n\n**Key concepts:**\n- **Resources:** Everything is a resource (e.g., `/users`, `/users/123`, `/posts`)\n- **Stateless:** Each request is independent; server doesn't remember previous requests\n- **HTTP Methods:**\n  - `GET` - Retrieve data\n  - `POST` - Create new resource\n  - `PUT` - Update/replace resource\n  - `DELETE` - Delete resource\n- **Representation:** Data is usually exchanged in JSON format\n\n**",
+        "done_reason": "length",
+        "prompt_tokens": 159,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.046451,
+        "prefill_tok_per_sec": 3422.961830746378,
+        "decode_duration_sec": 1.39119,
+        "decode_tok_per_sec": 92.00756187149132,
+        "wall_duration_sec": 1.4410799939999999,
+        "load_duration_sec": 0.000833607
+      }
+    },
+    "35": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Underwriting is the process of evaluating risk to determine whether to accept an insurance policy, loan, or other financial product, and on what terms.\n\nIn insurance, an underwriter reviews an applicant's information — health history, driving record, life expectancy, property condition, etc. — to decide if they can be insured, what premium to charge, and what exclusions or conditions apply. The goal is to balance accepting profitable business with avoiding excessive losses.\n\nIn finance, underwriting also refers to the investment bankers who evaluate a company seeking to go public (an IPO) or issue bonds, assess its financial health and market value, and help",
+        "done_reason": "length",
+        "prompt_tokens": 160,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.046549,
+        "prefill_tok_per_sec": 3437.2381791230746,
+        "decode_duration_sec": 1.3916629999999999,
+        "decode_tok_per_sec": 91.97629023693237,
+        "wall_duration_sec": 1.441003903,
+        "load_duration_sec": 0.000435723
+      }
+    },
+    "36": {
+      "category": "brainstorming",
+      "ollama": {
+        "text": "Here is a list of some characteristics of a good coffee shop:\n\n* **Quality of Coffee:** High-quality beans, fresh roasting, and expertly prepared drinks.\n* **Atmosphere:** Warm, welcoming, and comfortable seating.\n* **Atmosphere:** Warm, welcoming, and comfortable seating.\n* **Atmosphere:** Warm, welcoming, and comfortable seating.\n* **Atmosphere:** Warm, welcoming, and comfortable seating.\n* **Atmosphere:** Warm, welcoming, and comfortable seating.\n* **Atmosphere:** Warm, welcoming, and comfortable seating.\n* **Atmosphere:** Warm, welcoming, and comfortable seating.\n* **Atmosphere",
+        "done_reason": "length",
+        "prompt_tokens": 168,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.053111,
+        "prefill_tok_per_sec": 3163.186533863042,
+        "decode_duration_sec": 1.391694,
+        "decode_tok_per_sec": 91.97424146399999,
+        "wall_duration_sec": 1.44758856,
+        "load_duration_sec": 0.000366043
+      }
+    },
+    "37": {
+      "category": "summarization",
+      "ollama": {
+        "text": "LinkedIn is a business and employment-focused social media platform launched on May 5, 2003, now owned by Microsoft since December 2016.\n\nIt is primarily used for professional networking and career development. Members — both workers and employers — can create profiles and connect with each other in an online social network representing real-world professional relationships.\n\nThe platform allows jobseekers to post their CVs and employers to post jobs. It also supports organizing offline events, joining groups, writing articles, publishing job postings, and posting photos and videos.\n\nAs of March 2023, LinkedIn has more than 900 million registered members from over",
+        "done_reason": "length",
+        "prompt_tokens": 382,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.093354,
+        "prefill_tok_per_sec": 4091.9510679778045,
+        "decode_duration_sec": 1.392342,
+        "decode_tok_per_sec": 91.93143638560066,
+        "wall_duration_sec": 1.489285501,
+        "load_duration_sec": 0.000455324
+      }
+    },
+    "38": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Perseus saved Andromeda from the sea monster.\n\nIn Greek mythology, Andromeda was the daughter of Cepheus and Cassiopeia, queen of Ethiopia. Cassiopeia boasted that she was more beautiful than the Nereids, the sea nymphs. The gods punished them by sending a flood and a sea monster (Cetus) to ravage the land. To appease Poseidon, Cepheus and Cassiopeia sacrificed their daughter Andromeda, chaining her to a rock by the sea to be devoured.\n\nPerseus, on his way back from slaying Medusa, saw",
+        "done_reason": "length",
+        "prompt_tokens": 164,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.043441,
+        "prefill_tok_per_sec": 3775.235376717847,
+        "decode_duration_sec": 1.391144,
+        "decode_tok_per_sec": 92.0106042221366,
+        "wall_duration_sec": 1.442732359,
+        "load_duration_sec": 0.000463634
+      }
+    },
+    "39": {
+      "category": "general_qa",
+      "ollama": {
+        "text": "Great question! Contributing to Spark is a great way to learn distributed systems, and the Spark community is very welcoming to first-time contributors.\n\nHere are the best ways to get started:\n\n### 1. Start with the \"Good First Issue\" label\n\nThe Spark project uses GitHub Issues to track work. Look for issues labeled:\n*   `good first issue`\n*   `help wanted`\n*   `beginner`\n\nYou can find them here: https://github.com/apache/spark/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22\n\n###",
+        "raw_response": "Great question! Contributing to Spark is a great way to learn distributed systems, and the Spark community is very welcoming to first-time contributors.\n\nHere are the best ways to get started:\n\n### 1. Start with the \"Good First Issue\" label\n\nThe Spark project uses GitHub Issues to track work. Look for issues labeled:\n*   `good first issue`\n*   `help wanted`\n*   `beginner`\n\nYou can find them here: https://github.com/apache/spark/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22\n\n### ",
+        "done_reason": "length",
+        "prompt_tokens": 162,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.043788,
+        "prefill_tok_per_sec": 3699.643738010414,
+        "decode_duration_sec": 1.391066,
+        "decode_tok_per_sec": 92.01576345047611,
+        "wall_duration_sec": 1.4378233950000001,
+        "load_duration_sec": 0.000531564
+      }
+    },
+    "4": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Alice",
+        "done_reason": "stop",
+        "prompt_tokens": 177,
+        "gen_tokens": 2,
+        "prefill_duration_sec": 0.05789,
+        "prefill_tok_per_sec": 3057.5228882363103,
+        "decode_duration_sec": 0.011924,
+        "decode_tok_per_sec": 167.7289500167729,
+        "wall_duration_sec": 0.07276266,
+        "load_duration_sec": 0.000418144
+      }
+    },
+    "40": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "\"The Lumières\" refers to the **Lumière brothers**, Auguste and Louis Lumière, French inventors and pioneers of cinema.\n\nThey are credited with inventing the **cinematograph** in 1895, a device that could both record and project motion pictures. Their first public screening took place on **December 28, 1895**, in Paris, at the Salon Indien du Grand Café.\n\nTheir early films, known as *Lumière actualités*, were short, single-shot documentaries of everyday life — workers leaving a factory, a train arriving at a station, a baby's meal — and",
+        "done_reason": "length",
+        "prompt_tokens": 164,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.043385,
+        "prefill_tok_per_sec": 3780.10833237294,
+        "decode_duration_sec": 1.391002,
+        "decode_tok_per_sec": 92.01999709561883,
+        "wall_duration_sec": 1.43720771,
+        "load_duration_sec": 0.000408153
+      }
+    },
+    "41": {
+      "category": "summarization",
+      "ollama": {
+        "text": "Based on the text provided, the main arguments in favour of slavery reparations in the United States are:\n\n**1. The legacy of slavery and discrimination continues today**\nThe text cites the 2014 article by journalist Ta-Nehisi Coates, \"The Case for Reparations,\" which discussed the continued effects of slavery and Jim Crow laws. The 2016 report from the United Nations' Working Group of Experts on People of African Descent also noted that despite substantial changes since the end of Jim Crow and the civil rights fight, a legacy of racial inequality persists, with ideology ensuring domination of one group over another continuing to negatively impact the civil",
+        "done_reason": "length",
+        "prompt_tokens": 863,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.191826,
+        "prefill_tok_per_sec": 4498.868766486295,
+        "decode_duration_sec": 1.403572,
+        "decode_tok_per_sec": 91.19589162508228,
+        "wall_duration_sec": 1.6021338790000001,
+        "load_duration_sec": 0.000577455
+      }
+    },
+    "42": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "The wheel was invented around **4,000 BCE** in Mesopotamia (modern-day Iraq), making it one of the earliest and most important inventions in human history.\n\nIt was first used for pottery making, then adapted for transportation on chariots and carts around 3,500 BCE.",
+        "done_reason": "stop",
+        "prompt_tokens": 161,
+        "gen_tokens": 60,
+        "prefill_duration_sec": 0.05202,
+        "prefill_tok_per_sec": 3094.963475586313,
+        "decode_duration_sec": 0.645894,
+        "decode_tok_per_sec": 92.89449971667177,
+        "wall_duration_sec": 0.709709858,
+        "load_duration_sec": 0.000483185
+      }
+    },
+    "43": {
+      "category": "creative_writing",
+      "ollama": {
+        "text": "**INT. COFFEE SHOP - DAY**\n\n*Two actors, MARCUS (30s) and ELENA (35s) sit at a table with two coffees. A laptop is open between them.*\n\n**MARCUS**\nSo... did you actually watch *Inception*?\n\n**ELENA**\nOf course. I mean, I have to know what I'm talking about when I play a dream thief.\n\n**MARCUS**\nRight. But did you *understand* it?\n\n**ELENA**\n*(smiling)*\nOh, I understand it perfectly. Cobb steals secrets from people's dreams. He uses a to",
+        "done_reason": "length",
+        "prompt_tokens": 165,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.056585,
+        "prefill_tok_per_sec": 2915.967129097817,
+        "decode_duration_sec": 1.39119,
+        "decode_tok_per_sec": 92.00756187149132,
+        "wall_duration_sec": 1.450666077,
+        "load_duration_sec": 0.000443544
+      }
+    },
+    "44": {
+      "category": "general_qa",
+      "ollama": {
+        "text": "Dinosaurs (non-avian dinosaurs) have been a long debate among paleontologists. The evidence suggests that most dinosaurs likely did **not** have lips like mammals do.\n\nMost evidence comes from tooth wear patterns and jaw structure. If a dinosaur had lips covering its teeth, its teeth would be protected from abrasion, like in modern mammals. But dinosaur teeth show heavy wear, especially on the edges, and many dinosaurs had teeth that were constantly replaced. This suggests their teeth were exposed, like in modern crocodilians and lizards, which lack true lips.\n\nSome exceptions may exist. Hadrosaurs (duck-billed dinosaurs)",
+        "done_reason": "length",
+        "prompt_tokens": 160,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.051639,
+        "prefill_tok_per_sec": 3098.4333546350626,
+        "decode_duration_sec": 1.391286,
+        "decode_tok_per_sec": 92.00121326599995,
+        "wall_duration_sec": 1.445823785,
+        "load_duration_sec": 0.000525675
+      }
+    },
+    "45": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "No — lilies are **not safe for cats**.\n\nLilies (especially true lilies in the *Lily* genus, like Easter lilies, tiger lilies, and daylilies) are highly toxic to cats. Even a small amount — a petal, a drop of water from the vase, or even just licking pollen off their fur — can cause severe kidney failure.\n\nSigns of poisoning often appear within a few hours and include:\n* Drooling\n* Loss of appetite\n* Vomiting\n* Licking lips / pawing at mouth\n* Lethargy\n\nKidney failure can develop within",
+        "done_reason": "length",
+        "prompt_tokens": 162,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.051847,
+        "prefill_tok_per_sec": 3124.5780855208595,
+        "decode_duration_sec": 1.391432,
+        "decode_tok_per_sec": 91.9915597743907,
+        "wall_duration_sec": 1.446120718,
+        "load_duration_sec": 0.000505634
+      }
+    },
+    "46": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "**Sunshine Recession** is a term used in economics to describe a period of economic downturn or stagnation that occurs during a period of high consumer confidence and optimism, despite the underlying economic indicators suggesting a recession.\n\nIt is often used to describe a situation where people feel good about the economy, but the actual economic data shows a negative trend. This is a term that was coined by economist **John Kenneth Galbraith** in the 1960s.\n\nIt is not a formal economic term used by the NBER (National Bureau of Economic Research) or other official bodies, but rather a concept used in commentary and journalism.\n\n### Key Characteristics",
+        "done_reason": "length",
+        "prompt_tokens": 161,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.051953,
+        "prefill_tok_per_sec": 3098.9548245529613,
+        "decode_duration_sec": 1.391378,
+        "decode_tok_per_sec": 91.99513000780522,
+        "wall_duration_sec": 1.44646834,
+        "load_duration_sec": 0.000608675
+      }
+    },
+    "47": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "The currency in use in the Netherlands is the **Euro (€)**.\n\nThe Netherlands adopted the euro in 1999 (for accounting purposes) and in cash in 2002, replacing the Dutch guilder (ƒ / NLG).",
+        "done_reason": "stop",
+        "prompt_tokens": 165,
+        "gen_tokens": 48,
+        "prefill_duration_sec": 0.056566,
+        "prefill_tok_per_sec": 2916.946575681505,
+        "decode_duration_sec": 0.514686,
+        "decode_tok_per_sec": 93.26074538650751,
+        "wall_duration_sec": 0.574037622,
+        "load_duration_sec": 0.000403564
+      }
+    },
+    "48": {
+      "category": "brainstorming",
+      "ollama": {
+        "text": "The best TV series in the world is **Breaking Bad**.\n\n**Why it's so often ranked #1:**\n\n1.  **Perfect Storytelling:** It starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth cook and starts with a small-time teacher turned meth",
+        "done_reason": "length",
+        "prompt_tokens": 164,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.051692,
+        "prefill_tok_per_sec": 3172.637932368645,
+        "decode_duration_sec": 1.391121,
+        "decode_tok_per_sec": 92.01212547290997,
+        "wall_duration_sec": 1.446120786,
+        "load_duration_sec": 0.000434654
+      }
+    },
+    "49": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Jackie DeShannon was the first to record \"Needles and Pins.\"\n\nHer 1963 version peaked at No. 84 on the Billboard Hot 100 in the US, but topped the CHUM Chart in Canada in July 1963.",
+        "done_reason": "stop",
+        "prompt_tokens": 442,
+        "gen_tokens": 52,
+        "prefill_duration_sec": 0.105794,
+        "prefill_tok_per_sec": 4177.93069550258,
+        "decode_duration_sec": 0.560727,
+        "decode_tok_per_sec": 92.736750682596,
+        "wall_duration_sec": 0.669732282,
+        "load_duration_sec": 0.000379204
+      }
+    },
+    "5": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "July 10, 1981",
+        "done_reason": "stop",
+        "prompt_tokens": 476,
+        "gen_tokens": 8,
+        "prefill_duration_sec": 0.114393,
+        "prefill_tok_per_sec": 4161.093773220389,
+        "decode_duration_sec": 0.077965,
+        "decode_tok_per_sec": 102.61014557814403,
+        "wall_duration_sec": 0.195510004,
+        "load_duration_sec": 0.000401683
+      }
+    },
+    "50": {
+      "category": "summarization",
+      "ollama": {
+        "text": "Here is a list of the different types of harnesses used in rock climbing, based on the context provided:\n\n*   **Sport Climbing Harnesses** - Minimalistic harnesses, some with sewn-on gear loops.\n*   **Alpine Harnesses** - Lightweight harnesses, perhaps with detachable leg loops.\n*   **Big Wall Harnesses** - Padded waist belts and leg loops.\n*   **Full Body Harnesses** - Used for children whose pelvises may be too narrow to support a standard harness safely. They prevent children from falling even when inverted, and are either manufactured for children or",
+        "done_reason": "length",
+        "prompt_tokens": 470,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.115989,
+        "prefill_tok_per_sec": 4052.108389588668,
+        "decode_duration_sec": 1.399798,
+        "decode_tok_per_sec": 91.44176516897437,
+        "wall_duration_sec": 1.524466326,
+        "load_duration_sec": 0.000356213
+      }
+    },
+    "6": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "No.\n\nStalemate is a draw, regardless of material.\n\nIf the player to move is not in check and has no legal moves, the game ends immediately as a draw — even if that player is down a queen, or the other player has a huge material advantage.\n\nThat's why stalemate is a defensive resource: the weaker side tries to force it to avoid losing.",
+        "done_reason": "stop",
+        "prompt_tokens": 374,
+        "gen_tokens": 77,
+        "prefill_duration_sec": 0.091119,
+        "prefill_tok_per_sec": 4104.522657184561,
+        "decode_duration_sec": 0.833435,
+        "decode_tok_per_sec": 92.38872857511383,
+        "wall_duration_sec": 0.931995744,
+        "load_duration_sec": 0.000909198
+      }
+    },
+    "7": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Based on the reference text:\n\n* **Where does it take place?** Grant Park in Chicago\n* **Who started it?** Perry Farrell, singer of the group Jane's Addiction\n* **What is it?** An annual American four-day music festival",
+        "done_reason": "stop",
+        "prompt_tokens": 368,
+        "gen_tokens": 53,
+        "prefill_duration_sec": 0.091816,
+        "prefill_tok_per_sec": 4008.0160320641285,
+        "decode_duration_sec": 0.571023,
+        "decode_tok_per_sec": 92.8158760680393,
+        "wall_duration_sec": 0.668061828,
+        "load_duration_sec": 0.000563475
+      }
+    },
+    "8": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "The land for the UN Headquarters in New York was given by **John D. Rockefeller Jr.**\n\nJohn D. Rockefeller Jr. donated the 18-acre site on the East River between 42nd and 48th Streets (now known as Turtle Bay) in 1946.",
+        "done_reason": "stop",
+        "prompt_tokens": 167,
+        "gen_tokens": 61,
+        "prefill_duration_sec": 0.057357,
+        "prefill_tok_per_sec": 2911.588820893701,
+        "decode_duration_sec": 0.657795,
+        "decode_tok_per_sec": 92.73405848326605,
+        "wall_duration_sec": 0.720992806,
+        "load_duration_sec": 0.000489514
+      }
+    },
+    "9": {
+      "category": "brainstorming",
+      "ollama": {
+        "text": "Mobile phones are not inherently \"bad\" for humans, but excessive or unhealthy use can cause a range of physical, mental, and social problems. Here's a breakdown:\n\n### 1. Physical Health Problems\n*   **Eye Strain \u0026 Poor Vision:** Staring at screens for hours causes digital eye strain, dry eyes, and can contribute to myopia (nearsightedness) in children.\n*   **Posture \u0026 Neck Pain:** Looking down at phones causes \"text neck,\" text thumb, and chronic back pain.\n*   **Sleep Disruption:** The blue light from screens suppresses melatonin, making it harder to fall asleep",
+        "done_reason": "length",
+        "prompt_tokens": 161,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.052603,
+        "prefill_tok_per_sec": 3060.6619394331124,
+        "decode_duration_sec": 1.392376,
+        "decode_tok_per_sec": 91.92919154021614,
+        "wall_duration_sec": 1.448015684,
+        "load_duration_sec": 0.000519115
+      }
+    }
+  }
+}

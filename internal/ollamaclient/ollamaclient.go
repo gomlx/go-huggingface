@@ -317,6 +317,42 @@ func (c *Client) GenerateStream(ctx context.Context, req *GenerateRequest, onChu
 	return &final, nil
 }
 
+// ShowResponse is the subset of fields returned by POST /api/show.
+type ShowResponse struct {
+	Template  string         `json:"template"`
+	Renderer  string         `json:"renderer"`
+	Parser    string         `json:"parser"`
+	ModelInfo map[string]any `json:"model_info"`
+}
+
+// Show fetches model metadata (template, renderer, model_info) via POST /api/show.
+func (c *Client) Show(ctx context.Context, model string) (*ShowResponse, error) {
+	body, err := json.Marshal(struct {
+		Model string `json:"model"`
+	}{Model: model})
+	if err != nil {
+		return nil, fmt.Errorf("ollamaclient: marshaling show request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/show", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("ollamaclient: creating show request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("ollamaclient: POST /api/show: %w", err)
+	}
+	defer resp.Body.Close()
+	if err := checkHTTPStatus(resp); err != nil {
+		return nil, err
+	}
+	var res ShowResponse
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return nil, fmt.Errorf("ollamaclient: decoding /api/show: %w", err)
+	}
+	return &res, nil
+}
+
 func checkHTTPStatus(resp *http.Response) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil

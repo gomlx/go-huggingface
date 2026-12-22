@@ -40,6 +40,7 @@ var (
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
 	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
+	flagOllamaRaw     = flag.Bool("ollama_raw", false, "Send pre-formatted raw prompts (raw: true) to Ollama bypassing its Modelfile template/renderer, matching GoMLX's chat template and -system_prompt.")
 	flagORT           = flag.String("ort", "", "HuggingFace ONNX model repository to run directly via ONNX Runtime (e.g. \"KnightsAnalytics/qwen3-4B-int4\"). Can be used alone with -save to produce a reference baseline, or alongside -model to compare.")
 	flagORTEP         = flag.String("ort_ep", "cuda", "ONNX Runtime execution provider for -ort: \"cuda\" or \"cpu\".")
 	flagORTLib        = flag.String("ort_lib", "", "Path to libonnxruntime shared library for -ort (defaults to ORT_SO_PATH or standard install locations).")
@@ -1016,42 +1017,142 @@ func (r *generatorRunner) generate(record promptExample, maxPromptTokens, maxGen
 }
 
 type ollamaRunner struct {
-	client  *ollamaclient.Client
-	model   string
-	version string
+	client       *ollamaclient.Client
+	model        string
+	version      string
+	raw          bool
+	template     chatTemplate
+	systemPrompt string
+	stopTokens   []string
 }
 
-func newOllamaRunner(baseURL, modelName string) (*ollamaRunner, error) {
+func detectOllamaChatTemplate(show *ollamaclient.ShowResponse) (tmpl chatTemplate, stopTokens []string) {
+	if show == nil {
+		return chatTemplate{}, nil
+	}
+	renderer := strings.ToLower(show.Renderer)
+	arch := ""
+	if v, ok := show.ModelInfo["general.architecture"].(string); ok {
+		arch = strings.ToLower(v)
+	}
+	rawTmpl := show.Template
+	addBOS := false
+	if v, ok := show.ModelInfo["tokenizer.ggml.add_bos_token"].(bool); ok {
+		addBOS = v
+	}
+
+	switch {
+	case strings.Contains(renderer, "glimmer") || strings.Contains(arch, "glimmer"):
+		tmpl = chatTemplate{
+			systemPrefix: "<|start|>system<|message|>",
+			systemSuffix: "<|eot|>",
+			userPrefix:   "<|start|>user<|message|>",
+			suffix:       "<|eot|><|start|>assistant to=user<|message|>",
+			stopToken:    "<|eot|>",
+		}
+		stopTokens = []string{"<|eot|>", "<|end_of_text|>"}
+	case strings.Contains(renderer, "gemma4") || strings.Contains(rawTmpl, "<|turn>"):
+		tmpl = chatTemplate{
+			bosPrefix:    "<bos>",
+			systemPrefix: "<|turn>system\n",
+			systemSuffix: "<turn|>\n",
+			userPrefix:   "<|turn>user\n",
+			suffix:       "<turn|>\n<|turn>model\n",
+			stopToken:    "<turn|>",
+		}
+		stopTokens = []string{"<turn|>"}
+	case strings.Contains(arch, "gemma") || strings.Contains(rawTmpl, "<start_of_turn>"):
+		tmpl = chatTemplate{
+			bosPrefix:    "<bos>",
+			systemPrefix: "<start_of_turn>system\n",
+			systemSuffix: "<end_of_turn>\n",
+			userPrefix:   "<start_of_turn>user\n",
+			suffix:       "<end_of_turn>\n<start_of_turn>model\n",
+			stopToken:    "<end_of_turn>",
+		}
+		stopTokens = []string{"<end_of_turn>"}
+	case strings.Contains(arch, "qwen") || strings.Contains(rawTmpl, "<|im_start|>"):
+		tmpl = chatTemplate{
+			systemPrefix: "<|im_start|>system\n",
+			systemSuffix: "<|im_end|>\n",
+			userPrefix:   "<|im_start|>user\n",
+			suffix:       "<|im_end|>\n<|im_start|>assistant\n",
+			stopToken:    "<|im_end|>",
+		}
+		stopTokens = []string{"<|im_end|>"}
+	}
+	if addBOS {
+		// Ollama automatically prepends BOS in raw mode when add_bos_token is true.
+		tmpl.bosPrefix = ""
+	}
+	return tmpl, stopTokens
+}
+
+func newOllamaRunner(baseURL, modelName string, raw bool, refDate time.Time, modelRunner *generatorRunner) (*ollamaRunner, error) {
 	client := ollamaclient.New(baseURL)
 	ver, err := client.Version(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to Ollama at %s: %w", client.BaseURL(), err)
 	}
-	fmt.Printf("- Ollama: %s (version %s), model %q\n", client.BaseURL(), ver, modelName)
-	return &ollamaRunner{
+	fmt.Printf("- Ollama: %s (version %s), model %q (raw=%t)\n", client.BaseURL(), ver, modelName, raw)
+	r := &ollamaRunner{
 		client:  client,
 		model:   modelName,
 		version: ver,
-	}, nil
+		raw:     raw,
+	}
+	if raw {
+		show, err := client.Show(context.Background(), modelName)
+		if err != nil {
+			return nil, fmt.Errorf("failed to inspect Ollama model %q for -ollama_raw: %w", modelName, err)
+		}
+		tmpl, stops := detectOllamaChatTemplate(show)
+		if modelRunner != nil {
+			tmpl = modelRunner.template
+			if v, ok := show.ModelInfo["tokenizer.ggml.add_bos_token"].(bool); ok && v {
+				tmpl.bosPrefix = ""
+			}
+			r.systemPrompt = modelRunner.systemPrompt
+		} else {
+			r.systemPrompt = resolveSystemPrompt(*flagSystemPrompt, refDate, func(opts tokenizers.DefaultSystemPromptOptions) (string, error) {
+				if ct, ok := show.ModelInfo["tokenizer.chat_template"].(string); ok && strings.TrimSpace(ct) != "" {
+					return tokenizers.ExtractDefaultSystemPrompt(ct, opts)
+				}
+				return "", tokenizers.ErrNoChatTemplate
+			})
+		}
+		if len(stops) == 0 && tmpl.stopToken != "" {
+			stops = []string{tmpl.stopToken}
+		}
+		r.template = tmpl
+		r.stopTokens = stops
+	}
+	return r, nil
 }
 
 func (o *ollamaRunner) generate(record promptExample, maxPromptTokens, maxGenTokens int) (*ollamaclient.GenerateResponse, error) {
 	temp := 0.0
-	think := false
 	numPredict := maxGenTokens
 	numCtx := maxPromptTokens + maxGenTokens
 	req := &ollamaclient.GenerateRequest{
-		Model:  o.model,
-		Prompt: record.Prompt,
-		Think:  &think,
+		Model: o.model,
 		Options: &ollamaclient.Options{
 			Temperature: &temp,
 			NumPredict:  &numPredict,
 			NumCtx:      &numCtx,
 		},
 	}
-	if *flagSystemPrompt != "#auto" && *flagSystemPrompt != "" {
-		req.System = *flagSystemPrompt
+	if o.raw {
+		req.Raw = true
+		req.Prompt = o.template.fullPrefix(o.systemPrompt) + record.Prompt + o.template.suffix
+		req.Options.Stop = o.stopTokens
+	} else {
+		think := false
+		req.Prompt = record.Prompt
+		req.Think = &think
+		if *flagSystemPrompt != "#auto" && *flagSystemPrompt != "" {
+			req.System = *flagSystemPrompt
+		}
 	}
 	return o.client.Generate(context.Background(), req)
 }
@@ -1152,7 +1253,7 @@ func main() {
 	var ollama *ollamaRunner
 	if *flagOllama != "" {
 		var err error
-		ollama, err = newOllamaRunner(*flagOllamaHost, *flagOllama)
+		ollama, err = newOllamaRunner(*flagOllamaHost, *flagOllama, *flagOllamaRaw, refDate, runner)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "\n%v\n", err)
 			os.Exit(1)
@@ -1211,12 +1312,15 @@ func main() {
 			flags.SystemPrompt = runner.systemPrompt
 		} else if ortRun != nil {
 			flags.SystemPrompt = ortRun.systemPrompt
+		} else if ollama != nil && ollama.raw {
+			flags.SystemPrompt = ollama.systemPrompt
 		} else if *flagSystemPrompt != "#auto" {
 			flags.SystemPrompt = *flagSystemPrompt
 		}
 		if ollama != nil {
 			flags.OllamaHost = ollama.client.BaseURL()
 			flags.OllamaVersion = ollama.version
+			flags.OllamaRaw = ollama.raw
 		}
 		if ortRun != nil {
 			flags.ORTEP = ortRun.ep

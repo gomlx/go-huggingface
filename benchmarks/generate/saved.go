@@ -40,6 +40,7 @@ type savedFlags struct {
 	Ollama        string `json:"ollama,omitempty"`
 	OllamaHost    string `json:"ollama_host,omitempty"`
 	OllamaVersion string `json:"ollama_version,omitempty"`
+	OllamaRaw     bool   `json:"ollama_raw,omitempty"`
 	ORT           string `json:"ort,omitempty"`
 	ORTEP         string `json:"ort_ep,omitempty"`
 	ORTVersion    string `json:"ort_version,omitempty"`
