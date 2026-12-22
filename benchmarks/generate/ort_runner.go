@@ -10,7 +10,6 @@ import (
 	"github.com/gomlx/compute/support"
 	"github.com/gomlx/compute/support/humanize"
 	"github.com/gomlx/go-huggingface/benchmarks/generate/internal/ort"
-	"github.com/gomlx/go-huggingface/examples/dolly"
 	"github.com/gomlx/go-huggingface/hub"
 	"github.com/gomlx/go-huggingface/tokenizers"
 	tapi "github.com/gomlx/go-huggingface/tokenizers/api"
@@ -240,12 +239,12 @@ func (r *ortRunner) close() {
 	}
 }
 
-func (r *ortRunner) encodePrompt(record dolly.Record, maxPromptTokens int) []int {
+func (r *ortRunner) encodePrompt(record promptExample, maxPromptTokens int) []int {
 	var bodyIDs []int
 	if len(r.prefixIDs) > 0 {
-		bodyIDs = encodeWithoutSpecialTokens(r.tokenizer, formatUserPrompt(record))
+		bodyIDs = encodeWithoutSpecialTokens(r.tokenizer, record.Prompt)
 	} else {
-		bodyIDs = r.tokenizer.Encode(formatUserPrompt(record))
+		bodyIDs = r.tokenizer.Encode(record.Prompt)
 	}
 	if maxPromptTokens > 0 {
 		overhead := len(r.prefixIDs) + len(r.suffixIDs)
@@ -268,7 +267,7 @@ func (r *ortRunner) makeIntTensor(dt dtypes.DType, shape []int64, vals64 []int64
 	return ort.NewCPUTensorInt64(r.cpuMem, shape, vals64)
 }
 
-func (r *ortRunner) generate(record dolly.Record, maxPromptTokens, maxGenTokens int) (genResult, error) {
+func (r *ortRunner) generate(record promptExample, maxPromptTokens, maxGenTokens int) (genResult, error) {
 	promptIDs := r.encodePrompt(record, maxPromptTokens)
 	promptLen := len(promptIDs)
 	maxTotalLen := promptLen + maxGenTokens

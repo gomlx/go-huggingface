@@ -1,6 +1,10 @@
 ## Unreleased
 
 - 2026/12/22:
+  - `datasets`, `benchmarks/generate`, `benchmarks/embed`, `benchmarks/image_classification`:
+    - Added [`datasets/swebench`](../datasets/swebench) (`package swebench`) with generated Parquet schema (`gen_schema.go`) for `princeton-nlp/SWE-bench_Verified`.
+    - Moved pre-generated example dataset schema packages from `examples/{msmarco,dolly,ImageNet21K}` to `datasets/{msmarco,dolly,imagenet21k}` and updated all internal imports and documentation.
+    - Added `-dataset` flag (`"dolly"` or `"swebench"`, default `"dolly"`) to `benchmarks/generate`, recorded `dataset` in `-save` JSON flags (and backfilled `"dataset": "dolly"` on existing saved baselines), and validated dataset consistency in `-teacher_forced`.
   - `tokenizers`, `models/transformer`, `benchmarks/generate`:
     - Added best-effort default system prompt extraction from Jinja chat templates: `tokenizers.ReadChatTemplate`, `tokenizers.ExtractDefaultSystemPrompt`, `tokenizers.DefaultSystemPrompt` (with optional `DefaultSystemPromptOptions{Date}` for `strftime_now` date interpolation, `ErrNoChatTemplate`, and `ErrUnsupportedChatTemplate`), plus `transformer.Model.ChatTemplate()` and `transformer.Model.DefaultSystemPrompt()` (falling back to embedded GGUF `tokenizer.chat_template` metadata).
     - Added `-system_prompt` flag (default `"#auto"`, extracting the model's default system prompt when defined; supports `""` to disable or any custom string) to `benchmarks/generate`, recorded `system_prompt` in `-save` JSON flags alongside optional `created_at` (reusing the saved `created_at` date for `#auto` during `-teacher_forced` runs).

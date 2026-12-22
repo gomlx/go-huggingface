@@ -35,6 +35,7 @@ func (s *savedBenchmark) parsedDate() time.Time {
 type savedFlags struct {
 	Num           int    `json:"n"`
 	Example       int    `json:"ex"`
+	Dataset       string `json:"dataset,omitempty"`
 	Model         string `json:"model,omitempty"`
 	Ollama        string `json:"ollama,omitempty"`
 	OllamaHost    string `json:"ollama_host,omitempty"`
@@ -212,11 +213,20 @@ func loadBenchmark(path string) (*savedBenchmark, error) {
 }
 
 // validateTeacherForced checks whether the saved benchmark matches the current
-// generation flags (-prompt_tokens, -gen_tokens) and covers all examples requested
+// generation flags (-dataset, -prompt_tokens, -gen_tokens) and covers all examples requested
 // by -ex and -n, returning human-readable warning messages for any discrepancies.
-func validateTeacherForced(saved *savedBenchmark, path string, promptTokens, genTokens, startEx, numEx int) []string {
+func validateTeacherForced(saved *savedBenchmark, path, dataset string, promptTokens, genTokens, startEx, numEx int) []string {
 	var warnings []string
 
+	savedDataset := saved.Flags.Dataset
+	if savedDataset == "" {
+		savedDataset = datasetDolly
+	}
+	if dataset != "" && savedDataset != dataset {
+		warnings = append(warnings, fmt.Sprintf(
+			"-dataset=%q does not match saved file %q (-dataset=%q)",
+			dataset, path, savedDataset))
+	}
 	if saved.Flags.PromptTokens != promptTokens {
 		warnings = append(warnings, fmt.Sprintf(
 			"-prompt_tokens=%d does not match saved file %q (-prompt_tokens=%d)",

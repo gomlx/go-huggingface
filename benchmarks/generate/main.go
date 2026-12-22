@@ -16,8 +16,6 @@ import (
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support"
 	"github.com/gomlx/compute/support/humanize"
-	"github.com/gomlx/go-huggingface/datasets"
-	"github.com/gomlx/go-huggingface/examples/dolly"
 	"github.com/gomlx/go-huggingface/hub"
 	"github.com/gomlx/go-huggingface/internal/ollamaclient"
 	"github.com/gomlx/go-huggingface/models/transformer"
@@ -38,6 +36,7 @@ import (
 var (
 	flagNum           = flag.Int("n", 1, "Number of examples to print from the dataset.")
 	flagExample       = flag.Int("ex", 1, "1-based example number to start from in the dataset.")
+	flagDataset       = flag.String("dataset", datasetDolly, "Dataset to read prompts from: \"dolly\" (databricks-dolly-15k) or \"swebench\" (princeton-nlp/SWE-bench_Verified).")
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
 	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
@@ -318,22 +317,12 @@ func (r *generatorRunner) close() {
 	}
 }
 
-func formatUserPrompt(record dolly.Record) string {
-	var sb strings.Builder
-	sb.WriteString(strings.TrimSpace(record.Instruction))
-	if ctx := strings.TrimSpace(record.Context); ctx != "" {
-		sb.WriteString("\n\nContext:\n")
-		sb.WriteString(ctx)
-	}
-	return sb.String()
-}
-
-func (r *generatorRunner) encodePrompt(record dolly.Record, maxPromptTokens int) []int {
+func (r *generatorRunner) encodePrompt(record promptExample, maxPromptTokens int) []int {
 	var bodyIDs []int
 	if len(r.prefixIDs) > 0 {
-		bodyIDs = encodeWithoutSpecialTokens(r.tokenizer, formatUserPrompt(record))
+		bodyIDs = encodeWithoutSpecialTokens(r.tokenizer, record.Prompt)
 	} else {
-		bodyIDs = r.tokenizer.Encode(formatUserPrompt(record))
+		bodyIDs = r.tokenizer.Encode(record.Prompt)
 	}
 
 	if maxPromptTokens > 0 {
@@ -636,7 +625,7 @@ func extractSingleToken(t *tensors.Tensor) (int, error) {
 //
 // When ref != nil, each decode step feeds the saved reference token while checking whether GoMLX's
 // own greedy prediction matches it. When ref == nil, it runs free-running greedy generation.
-func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenTokens int, ref *teacherRef) (genResult, error) {
+func (r *generatorRunner) generate(record promptExample, maxPromptTokens, maxGenTokens int, ref *teacherRef) (genResult, error) {
 	promptIDs := r.encodePrompt(record, maxPromptTokens)
 	promptLen := len(promptIDs)
 	maxTotalLen := maxPromptTokens + maxGenTokens
@@ -1046,14 +1035,14 @@ func newOllamaRunner(baseURL, modelName string) (*ollamaRunner, error) {
 	}, nil
 }
 
-func (o *ollamaRunner) generate(record dolly.Record, maxPromptTokens, maxGenTokens int) (*ollamaclient.GenerateResponse, error) {
+func (o *ollamaRunner) generate(record promptExample, maxPromptTokens, maxGenTokens int) (*ollamaclient.GenerateResponse, error) {
 	temp := 0.0
 	think := false
 	numPredict := maxGenTokens
 	numCtx := maxPromptTokens + maxGenTokens
 	req := &ollamaclient.GenerateRequest{
 		Model:  o.model,
-		Prompt: formatUserPrompt(record),
+		Prompt: record.Prompt,
 		Think:  &think,
 		Options: &ollamaclient.Options{
 			Temperature: &temp,
@@ -1096,6 +1085,11 @@ func main() {
 		klog.Fatalf("-ex must be >= 1, got %d", *flagExample)
 	}
 
+	datasetName, err := normalizeDatasetName(*flagDataset)
+	if err != nil {
+		klog.Fatalf("%v", err)
+	}
+
 	if *flagModel != "" || *flagOllama != "" || *flagORT != "" {
 		if *flagPromptTokens <= 0 {
 			klog.Fatalf("-prompt_tokens must be > 0, got %d", *flagPromptTokens)
@@ -1116,7 +1110,7 @@ func main() {
 		if *flagModel == "" {
 			fmt.Fprintf(os.Stderr, "WARNING: -teacher_forced=%q has no effect without -model\n", *flagTeacherForced)
 		} else {
-			for _, warn := range validateTeacherForced(teacherSaved, *flagTeacherForced, *flagPromptTokens, *flagGenTokens, *flagExample, *flagNum) {
+			for _, warn := range validateTeacherForced(teacherSaved, *flagTeacherForced, datasetName, *flagPromptTokens, *flagGenTokens, *flagExample, *flagNum) {
 				fmt.Fprintf(os.Stderr, "WARNING: %s\n", warn)
 			}
 		}
@@ -1201,6 +1195,7 @@ func main() {
 		flags := savedFlags{
 			Num:           *flagNum,
 			Example:       *flagExample,
+			Dataset:       datasetName,
 			Model:         *flagModel,
 			Ollama:        *flagOllama,
 			ORT:           *flagORT,
@@ -1234,7 +1229,10 @@ func main() {
 		}
 	}
 
-	ds := datasets.New(dolly.ID)
+	examplesIter, err := iterDatasetExamples(datasetName)
+	if err != nil {
+		klog.Fatalf("Failed to open dataset %q: %+v", datasetName, err)
+	}
 	recordIdx := 0
 	count := 0
 	var firstPromptTokens, firstGenTokens, firstDecodeTokens int
@@ -1283,7 +1281,7 @@ func main() {
 		defer pprof.StopCPUProfile()
 	}
 
-	for record, err := range datasets.IterParquetFromDataset[dolly.Record](ds, dolly.Config, dolly.TrainSplit) {
+	for record, err := range examplesIter {
 		if err != nil {
 			klog.Fatalf("Failed to read record: %+v", err)
 		}
@@ -1297,11 +1295,11 @@ func main() {
 		count++
 		if !*flagQuiet {
 			fmt.Printf("=== Example #%d [%s] ===\n", recordIdx, record.Category)
-			fmt.Printf("Instruction:\n%s\n", strings.TrimSpace(record.Instruction))
-			if ctx := strings.TrimSpace(record.Context); ctx != "" {
-				fmt.Printf("\nContext:\n%s\n", ctx)
+			fmt.Printf("Instruction:\n%s\n", record.Instruction)
+			if record.Context != "" {
+				fmt.Printf("\n%s:\n%s\n", record.ContextLabel, record.Context)
 			}
-			fmt.Printf("\nReference Response:\n%s\n", strings.TrimSpace(record.Response))
+			fmt.Printf("\n%s:\n%s\n", record.ReferenceLabel, record.Reference)
 		} else if runner != nil || ollama != nil || ortRun != nil {
 			if *flagNum > 0 {
 				fmt.Printf("\r- Generating example %d/%d...%s", count, *flagNum, humanize.EraseToEndOfLine)

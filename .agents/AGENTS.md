@@ -39,7 +39,11 @@ go-huggingface/
 │   ├── dataset_download/        # CLI tool to inspect, download, list, and delete dataset files
 │   ├── generate_dataset_structs/ # CLI tool to generate Go structs from Parquet dataset schemas
 │   └── hubinfo/                 # CLI tool to inspect metadata, save local copies, and manage cache
-├── datasets/                    # HuggingFace datasets client & Parquet scanning
+├── datasets/                    # HuggingFace datasets client, Parquet scanning & pre-generated dataset schemas
+│   ├── dolly/                   # Dolly 15k Parquet dataset schema (`dolly.Record`)
+│   ├── imagenet21k/             # ImageNet-21K Parquet image dataset schema (`imagenet21k.Record`) & streaming test
+│   ├── msmarco/                 # MS MARCO Parquet dataset reader & schema
+│   └── swebench/                # SWE-bench Verified coding issue dataset schema (`swebench.Record`)
 ├── docs/
 │   ├── CHANGELOG.md             # Project change log (MANDATORY UPDATE ON EVERY FIX)
 │   ├── GGUF-models.md           # Design & architecture guide for GGUF transformer models
@@ -47,12 +51,9 @@ go-huggingface/
 │   └── TextToSpeech.md          # Design & architecture guide for TTS models (VITS / MMS-TTS)
 ├── examples/
 │   ├── BAAI-bge-small-en-v1.5/  # BGE Small repo constants & README
-│   ├── ImageNet21K/             # ImageNet-21K Parquet image dataset schema (`imagenet21k.Record`) & streaming test
-│   ├── dolly/                   # Dolly 15k Parquet dataset schema (`dolly.Record`)
 │   ├── gemma4-e4bit/            # Gemma 4 E4B interactive generation demo
 │   ├── kalmgemma3/              # KaLM-Gemma3 12B repo helpers & task prompts
 │   ├── minilm-l6-v2-gguf/       # GGUF MiniLM repo constants
-│   ├── msmarco/                 # MS MARCO Parquet dataset reader & schema
 │   └── timestral/               # Timestral time-series forecasting CLI demo
 ├── hub/                         # Core HuggingFace Hub client (remote, local, and embed modes)
 ├── internal/

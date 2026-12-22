@@ -10,7 +10,7 @@ import (
 
 	"github.com/gomlx/compute/support/humanize"
 	"github.com/gomlx/go-huggingface/datasets"
-	imagenet21k "github.com/gomlx/go-huggingface/examples/ImageNet21K"
+	"github.com/gomlx/go-huggingface/datasets/imagenet21k"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

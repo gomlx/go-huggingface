@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/gomlx/go-huggingface/datasets"
-	"github.com/gomlx/go-huggingface/examples/msmarco"
+	"github.com/gomlx/go-huggingface/datasets/msmarco"
 )
 
 func TestBrowse(t *testing.T) {

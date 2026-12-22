@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/gomlx/compute/dtypes"
-	imagenet21k "github.com/gomlx/go-huggingface/examples/ImageNet21K"
+	"github.com/gomlx/go-huggingface/datasets/imagenet21k"
 	"github.com/gomlx/go-huggingface/models/image/classify"
 	"github.com/gomlx/gomlx/core/tensors"
 	timages "github.com/gomlx/gomlx/core/tensors/images"
