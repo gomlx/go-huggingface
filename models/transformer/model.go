@@ -720,6 +720,49 @@ func (m *Model) GetTokenizer() (tokenizers.Tokenizer, error) {
 	return m.tokenizer, err
 }
 
+// ChatTemplate returns the raw Jinja chat template string for the model.
+// It checks repository files ("chat_template.jinja", then "tokenizer_config.json") via
+// tokenizers.ReadChatTemplate, and falls back to the embedded "tokenizer.chat_template"
+// metadata key for self-contained GGUF models.
+//
+// Returns tokenizers.ErrNoChatTemplate if no chat template is available.
+func (m *Model) ChatTemplate() (string, error) {
+	if tmpl, err := tokenizers.ReadChatTemplate(m.Repo); err == nil {
+		return tmpl, nil
+	}
+	if m.isGGUF {
+		if err := m.ensureGGUFHeader(); err != nil {
+			return "", err
+		}
+		if m.parsedGGUF != nil {
+			if kv, ok := m.parsedGGUF.GetKeyValue("tokenizer.chat_template"); ok {
+				if tmpl := kv.String(); strings.TrimSpace(tmpl) != "" {
+					return tmpl, nil
+				}
+			}
+		}
+	}
+	return "", tokenizers.ErrNoChatTemplate
+}
+
+// DefaultSystemPrompt performs a best-effort extraction of the model's default system
+// prompt from its chat template (from "chat_template.jinja", "tokenizer_config.json",
+// or embedded GGUF "tokenizer.chat_template" metadata).
+//
+// Returns:
+//   - ("", tokenizers.ErrNoChatTemplate) if the model has no chat template.
+//   - ("", nil) if the template does not define a default system prompt.
+//   - (prompt, nil) if a default system prompt was extracted.
+//   - ("", tokenizers.ErrUnsupportedChatTemplate) if the template uses custom Jinja logic
+//     that cannot be safely interpreted.
+func (m *Model) DefaultSystemPrompt(opts ...tokenizers.DefaultSystemPromptOptions) (string, error) {
+	tmpl, err := m.ChatTemplate()
+	if err != nil {
+		return "", err
+	}
+	return tokenizers.ExtractDefaultSystemPrompt(tmpl, opts...)
+}
+
 // BuildPrompt builds the full sentence prompt, based on a promptName, an index to the
 // list of prompts in the SentenceTransformerConfig.
 // If the code is not found, it attempts to use the default one. If a default one is

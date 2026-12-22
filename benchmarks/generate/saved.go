@@ -7,14 +7,28 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // savedBenchmark is the JSON structure written by -save and read by -teacher_forced.
 type savedBenchmark struct {
-	CreatedAt string                `json:"created_at"`
+	CreatedAt string                `json:"created_at,omitempty"`
 	Flags     savedFlags            `json:"flags"`
 	Summary   *savedSummary         `json:"summary,omitempty"`
 	Examples  map[int]*savedExample `json:"examples"`
+}
+
+// parsedDate parses CreatedAt (RFC3339 or YYYY-MM-DD) into a time.Time, or returns the zero Time.
+func (s *savedBenchmark) parsedDate() time.Time {
+	if s == nil || strings.TrimSpace(s.CreatedAt) == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, strings.TrimSpace(s.CreatedAt)); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 // savedFlags records the CLI flags and runtime environment used to produce the saved file.
@@ -31,6 +45,7 @@ type savedFlags struct {
 	Backend       string `json:"backend,omitempty"`
 	PromptTokens  int    `json:"prompt_tokens"`
 	GenTokens     int    `json:"gen_tokens"`
+	SystemPrompt  string `json:"system_prompt,omitempty"`
 	DonateStore   bool   `json:"donate_store"`
 	MMap          bool   `json:"mmap"`
 	ForceF32      bool   `json:"force_f32"`

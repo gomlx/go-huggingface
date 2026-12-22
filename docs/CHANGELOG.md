@@ -1,6 +1,9 @@
 ## Unreleased
 
 - 2026/12/22:
+  - `tokenizers`, `models/transformer`, `benchmarks/generate`:
+    - Added best-effort default system prompt extraction from Jinja chat templates: `tokenizers.ReadChatTemplate`, `tokenizers.ExtractDefaultSystemPrompt`, `tokenizers.DefaultSystemPrompt` (with optional `DefaultSystemPromptOptions{Date}` for `strftime_now` date interpolation, `ErrNoChatTemplate`, and `ErrUnsupportedChatTemplate`), plus `transformer.Model.ChatTemplate()` and `transformer.Model.DefaultSystemPrompt()` (falling back to embedded GGUF `tokenizer.chat_template` metadata).
+    - Added `-system_prompt` flag (default `"#auto"`, extracting the model's default system prompt when defined; supports `""` to disable or any custom string) to `benchmarks/generate`, recorded `system_prompt` in `-save` JSON flags alongside optional `created_at` (reusing the saved `created_at` date for `#auto` during `-teacher_forced` runs).
   - `models/gguf`, `models/safetensors`, `models/transformer`, `tokenizers/hftokenizer`, `benchmarks/generate`:
     - Added full support for `meta-models/Muse-Glimmer-1.5-30B-GGUF` (INT4 `Q4_K` GGUF) and `meta-models/Muse-Glimmer-1.5-30B-NVFP4` (NVIDIA ModelOpt NVFP4 safetensors):
       - `models/gguf`: excluded auxiliary speculative drafter files (`dflash*`) in `SelectGGUFFile` / `SelectGGUFFileForVariant` and added `"Q4_K"` to `DefaultGGUFQuantPreference`.

@@ -29,14 +29,15 @@ type ortRunner struct {
 	cpuAlloc   *ort.Allocator
 	kvElemType ort.ElemType
 	logitsType ort.ElemType
-	tokenizer  tokenizers.Tokenizer
-	template   chatTemplate
-	prefixIDs  []int
-	suffixIDs  []int
-	stopTokens map[int]bool
+	tokenizer    tokenizers.Tokenizer
+	template     chatTemplate
+	systemPrompt string
+	prefixIDs    []int
+	suffixIDs    []int
+	stopTokens   map[int]bool
 }
 
-func newORTRunner(modelRepo, ep, libPath string) (*ortRunner, error) {
+func newORTRunner(modelRepo, ep, libPath string, refDate time.Time) (*ortRunner, error) {
 	if ep == "" {
 		ep = "cuda"
 	}
@@ -189,31 +190,35 @@ func newORTRunner(modelRepo, ep, libPath string) (*ortRunner, error) {
 			}
 		}
 	}
+	sysPrompt := resolveSystemPrompt(*flagSystemPrompt, refDate, func(opts tokenizers.DefaultSystemPromptOptions) (string, error) {
+		return tokenizers.DefaultSystemPrompt(repo, opts)
+	})
 	var prefixIDs, suffixIDs []int
-	if tmpl.prefix != "" {
-		prefixIDs = tokenizer.Encode(tmpl.prefix)
+	if fullPrefix := tmpl.fullPrefix(sysPrompt); fullPrefix != "" {
+		prefixIDs = tokenizer.Encode(fullPrefix)
 	}
 	if tmpl.suffix != "" {
-		suffixIDs = tokenizer.Encode(tmpl.suffix)
+		suffixIDs = encodeWithoutSpecialTokens(tokenizer, tmpl.suffix)
 	}
 
 	return &ortRunner{
-		modelName:  modelRepo,
-		ep:         ep,
-		version:    version,
-		state:      state,
-		session:    session,
-		cpuMem:     cpuMem,
-		kvMem:      kvMem,
-		kvAlloc:    kvAlloc,
-		cpuAlloc:   cpuAlloc,
-		kvElemType: kvElemType,
-		logitsType: logitsType,
-		tokenizer:  tokenizer,
-		template:   tmpl,
-		prefixIDs:  prefixIDs,
-		suffixIDs:  suffixIDs,
-		stopTokens: stopTokens,
+		modelName:    modelRepo,
+		ep:           ep,
+		version:      version,
+		state:        state,
+		session:      session,
+		cpuMem:       cpuMem,
+		kvMem:        kvMem,
+		kvAlloc:      kvAlloc,
+		cpuAlloc:     cpuAlloc,
+		kvElemType:   kvElemType,
+		logitsType:   logitsType,
+		tokenizer:    tokenizer,
+		template:     tmpl,
+		systemPrompt: sysPrompt,
+		prefixIDs:    prefixIDs,
+		suffixIDs:    suffixIDs,
+		stopTokens:   stopTokens,
 	}, nil
 }
 
@@ -236,7 +241,12 @@ func (r *ortRunner) close() {
 }
 
 func (r *ortRunner) encodePrompt(record dolly.Record, maxPromptTokens int) []int {
-	bodyIDs := r.tokenizer.Encode(formatUserPrompt(record))
+	var bodyIDs []int
+	if len(r.prefixIDs) > 0 {
+		bodyIDs = encodeWithoutSpecialTokens(r.tokenizer, formatUserPrompt(record))
+	} else {
+		bodyIDs = r.tokenizer.Encode(formatUserPrompt(record))
+	}
 	if maxPromptTokens > 0 {
 		overhead := len(r.prefixIDs) + len(r.suffixIDs)
 		maxBody := max(maxPromptTokens-overhead, 1)

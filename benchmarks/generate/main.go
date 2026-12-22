@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -45,6 +46,7 @@ var (
 	flagORTLib        = flag.String("ort_lib", "", "Path to libonnxruntime shared library for -ort (defaults to ORT_SO_PATH or standard install locations).")
 	flagPromptTokens  = flag.Int("prompt_tokens", 1024, "Maximum number of tokens used for prompt+context.")
 	flagGenTokens     = flag.Int("gen_tokens", 128, "Maximum number of tokens to generate.")
+	flagSystemPrompt  = flag.String("system_prompt", "#auto", "System prompt to prepend to each example. \"#auto\" extracts the model's default system prompt from its chat template (if defined); set to \"\" to disable, or pass any custom string.")
 	flagDonateStore   = flag.Bool("donate_store", true, "Donate model weights to shared backend constants for pre-packing without duplicating memory.")
 	flagMMap          = flag.Bool("mmap", false, "Use memory-mapped file I/O (mmap) when loading safetensors weights. Disabling mmap avoids counting the file size toward MaxRSS.")
 	flagForceF32      = flag.Bool("force_f32", false, "Force Float32 weights and computation instead of native Float16/BFloat16.")
@@ -55,9 +57,30 @@ var (
 )
 
 type chatTemplate struct {
-	prefix    string
-	suffix    string
-	stopToken string
+	bosPrefix    string
+	systemPrefix string
+	systemSuffix string
+	userPrefix   string
+	suffix       string
+	stopToken    string
+}
+
+func (t chatTemplate) fullPrefix(systemPrompt string) string {
+	if t.userPrefix == "" {
+		if systemPrompt != "" {
+			return systemPrompt + "\n\n"
+		}
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(t.bosPrefix)
+	if systemPrompt != "" && t.systemPrefix != "" {
+		sb.WriteString(t.systemPrefix)
+		sb.WriteString(systemPrompt)
+		sb.WriteString(t.systemSuffix)
+	}
+	sb.WriteString(t.userPrefix)
+	return sb.String()
 }
 
 func detectChatTemplate(tok tokenizers.Tokenizer) chatTemplate {
@@ -71,9 +94,11 @@ func detectChatTemplate(tok tokenizers.Tokenizer) chatTemplate {
 		if _, hasMsg := ttid.TokenToID("<|message|>"); hasMsg {
 			if _, hasEot := ttid.TokenToID("<|eot|>"); hasEot {
 				return chatTemplate{
-					prefix:    "<|start|>user<|message|>",
-					suffix:    "<|eot|><|start|>assistant to=user<|message|>",
-					stopToken: "<|eot|>",
+					systemPrefix: "<|start|>system<|message|>",
+					systemSuffix: "<|eot|>",
+					userPrefix:   "<|start|>user<|message|>",
+					suffix:       "<|eot|><|start|>assistant to=user<|message|>",
+					stopToken:    "<|eot|>",
 				}
 			}
 		}
@@ -81,31 +106,60 @@ func detectChatTemplate(tok tokenizers.Tokenizer) chatTemplate {
 	if _, hasStart := ttid.TokenToID("<|turn>"); hasStart {
 		if _, hasEnd := ttid.TokenToID("<turn|>"); hasEnd {
 			return chatTemplate{
-				prefix:    "<bos><|turn>user\n",
-				suffix:    "<turn|>\n<|turn>model\n",
-				stopToken: "<turn|>",
+				bosPrefix:    "<bos>",
+				systemPrefix: "<|turn>system\n",
+				systemSuffix: "<turn|>\n",
+				userPrefix:   "<|turn>user\n",
+				suffix:       "<turn|>\n<|turn>model\n",
+				stopToken:    "<turn|>",
 			}
 		}
 	}
 	if _, hasStart := ttid.TokenToID("<start_of_turn>"); hasStart {
 		if _, hasEnd := ttid.TokenToID("<end_of_turn>"); hasEnd {
 			return chatTemplate{
-				prefix:    "<bos><start_of_turn>user\n",
-				suffix:    "<end_of_turn>\n<start_of_turn>model\n",
-				stopToken: "<end_of_turn>",
+				bosPrefix:    "<bos>",
+				systemPrefix: "<start_of_turn>system\n",
+				systemSuffix: "<end_of_turn>\n",
+				userPrefix:   "<start_of_turn>user\n",
+				suffix:       "<end_of_turn>\n<start_of_turn>model\n",
+				stopToken:    "<end_of_turn>",
 			}
 		}
 	}
 	if _, hasStart := ttid.TokenToID("<|im_start|>"); hasStart {
 		if _, hasEnd := ttid.TokenToID("<|im_end|>"); hasEnd {
 			return chatTemplate{
-				prefix:    "<|im_start|>user\n",
-				suffix:    "<|im_end|>\n<|im_start|>assistant\n",
-				stopToken: "<|im_end|>",
+				systemPrefix: "<|im_start|>system\n",
+				systemSuffix: "<|im_end|>\n",
+				userPrefix:   "<|im_start|>user\n",
+				suffix:       "<|im_end|>\n<|im_start|>assistant\n",
+				stopToken:    "<|im_end|>",
 			}
 		}
 	}
 	return chatTemplate{}
+}
+
+func resolveSystemPrompt(flagVal string, refDate time.Time, fetchDefault func(tokenizers.DefaultSystemPromptOptions) (string, error)) string {
+	if flagVal == "" {
+		return ""
+	}
+	if flagVal != "#auto" {
+		fmt.Printf("- System prompt: custom (%d chars)\n", len(flagVal))
+		return flagVal
+	}
+	prompt, err := fetchDefault(tokenizers.DefaultSystemPromptOptions{Date: refDate})
+	if err != nil {
+		if !errors.Is(err, tokenizers.ErrNoChatTemplate) {
+			fmt.Fprintf(os.Stderr, "WARNING: could not extract default system prompt (#auto): %v; proceeding without a system prompt\n", err)
+		}
+		return ""
+	}
+	if prompt != "" {
+		fmt.Printf("- System prompt (#auto): %d chars\n", len(prompt))
+	}
+	return prompt
 }
 
 type generatorRunner struct {
@@ -123,13 +177,14 @@ type generatorRunner struct {
 	genExec           *model.Exec
 	compiledShapes    map[string]bool
 	template          chatTemplate
+	systemPrompt      string
 	prefixIDs         []int
 	suffixIDs         []int
 	stopTokens        map[int]bool
 	padTokenID        int
 }
 
-func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
+func newGeneratorRunner(modelRepo string, refDate time.Time) (*generatorRunner, error) {
 	backend, err := compute.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize backend: %w", err)
@@ -146,7 +201,7 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 	fmt.Printf("done (%s)\n", humanize.Duration(time.Since(start)))
 
 	if shouldLoadONNX(repo) {
-		runner, err := newONNXGeneratorRunner(backend, repo, modelRepo)
+		runner, err := newONNXGeneratorRunner(backend, repo, modelRepo, refDate)
 		if err != nil {
 			backend.Finalize()
 			return nil, err
@@ -213,9 +268,13 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 		}
 	}
 
+	sysPrompt := resolveSystemPrompt(*flagSystemPrompt, refDate, func(opts tokenizers.DefaultSystemPromptOptions) (string, error) {
+		return hfModel.DefaultSystemPrompt(opts)
+	})
+
 	var prefixIDs, suffixIDs []int
-	if tmpl.prefix != "" {
-		prefixIDs = tokenizer.Encode(tmpl.prefix)
+	if fullPrefix := tmpl.fullPrefix(sysPrompt); fullPrefix != "" {
+		prefixIDs = tokenizer.Encode(fullPrefix)
 	}
 	if tmpl.suffix != "" {
 		suffixIDs = encodeWithoutSpecialTokens(tokenizer, tmpl.suffix)
@@ -233,6 +292,7 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 		tokenizer:      tokenizer,
 		compiledShapes: make(map[string]bool),
 		template:       tmpl,
+		systemPrompt:   sysPrompt,
 		prefixIDs:      prefixIDs,
 		suffixIDs:      suffixIDs,
 		stopTokens:     stopTokens,
@@ -991,7 +1051,7 @@ func (o *ollamaRunner) generate(record dolly.Record, maxPromptTokens, maxGenToke
 	think := false
 	numPredict := maxGenTokens
 	numCtx := maxPromptTokens + maxGenTokens
-	return o.client.Generate(context.Background(), &ollamaclient.GenerateRequest{
+	req := &ollamaclient.GenerateRequest{
 		Model:  o.model,
 		Prompt: formatUserPrompt(record),
 		Think:  &think,
@@ -1000,7 +1060,11 @@ func (o *ollamaRunner) generate(record dolly.Record, maxPromptTokens, maxGenToke
 			NumPredict:  &numPredict,
 			NumCtx:      &numCtx,
 		},
-	})
+	}
+	if *flagSystemPrompt != "#auto" && *flagSystemPrompt != "" {
+		req.System = *flagSystemPrompt
+	}
+	return o.client.Generate(context.Background(), req)
 }
 
 func firstDiffByte(a, b string) int {
@@ -1062,11 +1126,18 @@ func main() {
 		fmt.Fprintf(os.Stderr, "WARNING: -save=%q has no effect without -model, -ollama, or -ort\n", *flagSave)
 	}
 
+	refDate := time.Now()
+	if teacherSaved != nil {
+		if d := teacherSaved.parsedDate(); !d.IsZero() {
+			refDate = d
+		}
+	}
+
 	var runner *generatorRunner
 	var profSession *commandline.ProfileSession
 	if *flagModel != "" {
 		var err error
-		runner, err = newGeneratorRunner(*flagModel)
+		runner, err = newGeneratorRunner(*flagModel, refDate)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "\n%v\n", err)
 			os.Exit(1)
@@ -1100,7 +1171,7 @@ func main() {
 	var ortRun *ortRunner
 	if *flagORT != "" {
 		var err error
-		ortRun, err = newORTRunner(*flagORT, *flagORTEP, *flagORTLib)
+		ortRun, err = newORTRunner(*flagORT, *flagORTEP, *flagORTLib, refDate)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "\n%v\n", err)
 			os.Exit(1)
@@ -1142,6 +1213,11 @@ func main() {
 		}
 		if runner != nil {
 			flags.Backend = runner.backend.Description()
+			flags.SystemPrompt = runner.systemPrompt
+		} else if ortRun != nil {
+			flags.SystemPrompt = ortRun.systemPrompt
+		} else if *flagSystemPrompt != "#auto" {
+			flags.SystemPrompt = *flagSystemPrompt
 		}
 		if ollama != nil {
 			flags.OllamaHost = ollama.client.BaseURL()
