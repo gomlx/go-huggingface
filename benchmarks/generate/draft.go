@@ -13,6 +13,7 @@ import (
 	"github.com/gomlx/gomlx/ml/layers/attention"
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
+	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/draft"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/sample"
 )
 
@@ -375,9 +376,14 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 	stoppedOnEOS := r.stopTokens[predicted]
 
 	var anchorToken int32
+	var refTokens32 []int32
 	if ref != nil {
-		if len(ref.tokenIDs) > 0 {
-			anchorToken = int32(ref.tokenIDs[0])
+		refTokens32 = make([]int32, len(ref.tokenIDs))
+		for i, id := range ref.tokenIDs {
+			refTokens32[i] = int32(id)
+		}
+		if len(refTokens32) > 0 {
+			anchorToken = refTokens32[0]
 		} else {
 			anchorToken = int32(predicted)
 		}
@@ -520,63 +526,51 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 				return genResult{}, err
 			}
 
-			// 4. Greedy verification: match candidateBlock[1:] against predIDs[0:blockSize-1].
-			numDraftAccepted := 0
-			for i := 0; i < blockSize-1; i++ {
-				if predIDs[i] == candidateBlock[i+1] {
-					numDraftAccepted++
-					draftPosAccepted[i]++
-				} else {
-					break
+			// 4. Verify proposed draft block against teacher sequence (if teacher-forced) or target predictions.
+			var verifyRes draft.VerifyResult
+			if ref != nil {
+				stepStartIdx := len(allGenIDs)
+				var teacherNext []int32
+				if stepStartIdx < len(refTokens32) {
+					teacherNext = refTokens32[stepStartIdx:]
 				}
+				verifyRes = draft.VerifyTeacherForcedPreds(candidateBlock, predIDs, teacherNext)
+			} else {
+				verifyRes = draft.VerifyGreedyPreds(candidateBlock, predIDs)
 			}
-			bonusToken := predIDs[numDraftAccepted]
 
 			draftSteps++
 			draftProposed += blockSize - 1
-			draftAccepted += numDraftAccepted
+			draftAccepted += verifyRes.NumDraftAccepted
+			for i := 0; i < verifyRes.NumDraftAccepted && i < len(draftPosAccepted); i++ {
+				draftPosAccepted[i]++
+			}
 
-			// Build accepted token sequence: [d_1, ..., d_{numDraftAccepted}, bonusToken].
-			acceptedLen := numDraftAccepted + 1
+			numCommitted := 1 + verifyRes.NumDraftAccepted
 			var nextAnchor int32
-			numCommitted := 0
 			done := false
 
-			for k := range acceptedLen {
+			for k := range len(verifyRes.AcceptedTokens) {
 				if len(allGenIDs) >= totalSteps {
 					done = true
 					break
 				}
-				var pred int
-				if k < numDraftAccepted {
-					pred = int(candidateBlock[k+1])
-				} else {
-					pred = int(bonusToken)
-				}
+				pred := int(verifyRes.TargetPredictions[k])
 				stepIdx := len(allGenIDs)
 				checkTeacherStep(stepIdx, pred)
 				allGenIDs = append(allGenIDs, pred)
 				if !r.stopTokens[pred] {
 					displayIDs = append(displayIDs, pred)
 				}
-				numCommitted = k + 1
+				nextAnchor = verifyRes.AcceptedTokens[k]
 
 				if ref != nil {
-					if stepIdx < len(ref.tokenIDs) {
-						want := ref.tokenIDs[stepIdx]
-						nextAnchor = int32(want)
-						if pred != want {
-							// Truncate speculative block at first teacher mismatch so KV cache &
-							// hidden states remain exact for the teacher-forced prefix.
-							break
-						}
-					} else {
+					if stepIdx >= len(ref.tokenIDs) {
 						// Final expected stop step reached.
 						done = true
 						break
 					}
 				} else {
-					nextAnchor = int32(pred)
 					if r.stopTokens[pred] {
 						stoppedOnEOS = true
 						done = true

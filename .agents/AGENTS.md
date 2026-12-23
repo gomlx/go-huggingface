@@ -269,6 +269,7 @@ When modifying or extending this repo, keep these specific architectural nuances
    - DFlash2 draft models share the target model's raw token embeddings and raw LM-head weights (without applying the target model's `FinalLogitScale` or `FinalLogitSoftCap` unless explicitly set in draft metadata).
    - When both target and draft executors share a single donated `model.Store`, enable `store.WithKeepUnusedOnDonate(true)` (on the GoMLX `model.Store`) so neither executor discards the other's weights during donation.
    - `gguf.SelectGGUFFile` / `SelectGGUFFileForVariant` automatically skip auxiliary `dflash*` files when selecting the target `.gguf` file.
+   - Under `-teacher_forced` in `benchmarks/generate`, speculative blocks are verified directly against teacher tokens via `draft.VerifyTeacherForcedPreds` (keeping KV cache and target-parity telemetry exact without truncating matched draft tokens on target floating-point tie-breaks).
 
 10. **ModelOpt NVFP4 Scale Folding (`models/transformer/nvfp4.go`)**:
     - ModelOpt NVFP4 checkpoints store 2-nibble packed E2M1 weights alongside `F8_E4M3` per-16-element `weight_scale` tensors and scalar `weight_scale_2` tensors. `nvfp4.go` reads `F8_E4M3` bytes via `ReadTensorRawBytes`, decodes and multiplies them by `weight_scale_2`, and stores `BFloat16`/`Float32` scales with `compute.QuantFP4` metadata.
