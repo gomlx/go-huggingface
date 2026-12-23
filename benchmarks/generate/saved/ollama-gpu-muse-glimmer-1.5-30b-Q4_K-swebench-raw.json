@@ -5,6 +5,7 @@
     "ex": 1,
     "warmup": 1,
     "dataset": "swebench",
+    "draft_block": 5,
     "ollama": "muse-glimmer-1.5:30b",
     "ollama_host": "http://localhost:11434",
     "ollama_version": "0.40.25",

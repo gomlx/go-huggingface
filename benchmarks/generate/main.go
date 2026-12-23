@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime/pprof"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,7 +42,7 @@ var (
 	flagDataset       = flag.String("dataset", datasetDolly, "Dataset to read prompts from: \"dolly\" (databricks-dolly-15k) or \"swebench\" (princeton-nlp/SWE-bench_Verified).")
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
 	flagDraft         = flag.String("draft", "#auto", "Speculative decoding draft model (DFlash / DFlash2): \"#auto\" (default) auto-loads a companion dflash*.gguf in -model's repo when present, a \".gguf\" filename loads it from -model's repo, a HuggingFace repo spec loads an external draft repo, and \"\"/\"none\"/\"off\" disables drafting.")
-	flagDraftBlock    = flag.Int("draft_block", 0, "Override the draft model's block size (1 anchor + block-1 speculated tokens; e.g. 5 matches llama.cpp's n_max=4). 0 uses the draft model's configured block_size.")
+	flagDraftBlock    = flag.Int("draft_block", 0, "Draft block size (1 anchor + block-1 speculated tokens; e.g. 5 = 4 draft tokens). 0 defaults to the teacher-forced baseline's draft_block (for -model), 5 for Ollama llamacpp (8 for mlx) when a DRAFT layer is present, or the draft model's configured block_size. Set to 1 (or -draft=none) to disable Ollama drafting.")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
 	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
 	flagOllamaRaw     = flag.Bool("ollama_raw", false, "Send pre-formatted raw prompts (raw: true) to Ollama bypassing its Modelfile template/renderer, matching GoMLX's chat template and -system_prompt.")
@@ -196,7 +197,19 @@ type generatorRunner struct {
 	padTokenID        int
 }
 
-func newGeneratorRunner(modelRepo string, refDate time.Time) (*generatorRunner, error) {
+// resolveDraftBlockSize picks the effective speculative block size (1 anchor + block-1 drafted tokens):
+// explicit CLI override (-draft_block >= 2) > teacher baseline draft_block (>= 2) > draft model default.
+func resolveDraftBlockSize(cliOverride, teacherBlock, modelDefault int) int {
+	if cliOverride >= 2 {
+		return cliOverride
+	}
+	if teacherBlock >= 2 {
+		return teacherBlock
+	}
+	return modelDefault
+}
+
+func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock int) (*generatorRunner, error) {
 	backend, err := compute.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize backend: %w", err)
@@ -293,9 +306,18 @@ func newGeneratorRunner(modelRepo string, refDate time.Time) (*generatorRunner, 
 		// into shared backend constants so both target and draft weights get pre-packed zero-copy.
 		store.WithKeepUnusedOnDonate(true)
 		dflashGoMLX := dflashModel.CreateGoMLXModel(hfModel, store)
-		if *flagDraftBlock >= 2 {
-			dflashGoMLX.WithBlockSize(*flagDraftBlock)
-			hfModel.WithDraftBlockSize(*flagDraftBlock)
+		modelDefaultBlock := dflashModel.BlockSize()
+		effectiveBlock := resolveDraftBlockSize(*flagDraftBlock, teacherDraftBlock, modelDefaultBlock)
+		if effectiveBlock >= 2 && effectiveBlock != modelDefaultBlock {
+			dflashGoMLX.WithBlockSize(effectiveBlock)
+			hfModel.WithDraftBlockSize(effectiveBlock)
+			if *flagDraftBlock >= 2 {
+				fmt.Printf("- Draft block size: %d (from -draft_block; model default is %d)\n", effectiveBlock, modelDefaultBlock)
+			} else {
+				fmt.Printf("- Draft block size: %d (from teacher-forced baseline; model default is %d)\n", effectiveBlock, modelDefaultBlock)
+			}
+		} else if teacherDraftBlock >= 2 && *flagDraftBlock < 2 {
+			fmt.Printf("- Draft block size: %d (matches teacher-forced baseline)\n", effectiveBlock)
 		}
 		drafter = dflash.NewDrafter(dflashGoMLX).
 			WithDonateStore(*flagDonateStore)
@@ -1105,13 +1127,92 @@ func (r *generatorRunner) generate(record promptExample, maxPromptTokens, maxGen
 }
 
 type ollamaRunner struct {
-	client       *ollamaclient.Client
-	model        string
-	version      string
-	raw          bool
-	template     chatTemplate
-	systemPrompt string
-	stopTokens   []string
+	client          *ollamaclient.Client
+	model           string
+	version         string
+	runner          string
+	raw             bool
+	hasDraft        bool
+	draftBlock      int
+	draftNumPredict *int
+	template        chatTemplate
+	systemPrompt    string
+	stopTokens      []string
+}
+
+// hasOllamaDraft reports whether an Ollama model includes a speculative draft model:
+// either a `DRAFT ` directive in Modelfile (GGUF/llamacpp) or `draft.*` tensors in
+// `/api/show` verbose metadata (safetensors/mlx).
+func hasOllamaDraft(show *ollamaclient.ShowResponse) bool {
+	if show == nil {
+		return false
+	}
+	for _, line := range strings.Split(show.Modelfile, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToUpper(trimmed), "DRAFT ") {
+			return true
+		}
+	}
+	for _, t := range show.Tensors {
+		if strings.HasPrefix(t.Name, "draft.") {
+			return true
+		}
+	}
+	return false
+}
+
+// parseOllamaDraftNumPredict extracts an explicit `draft_num_predict <N>` setting from
+// Ollama's `/api/show` parameters text, if present.
+func parseOllamaDraftNumPredict(parameters string) (int, bool) {
+	for _, line := range strings.Split(parameters, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "draft_num_predict") {
+			if n, err := strconv.Atoi(fields[1]); err == nil {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// resolveOllamaDraftBlock determines the effective speculative block size (1 anchor + n_draft)
+// and optional `options.draft_num_predict` value to send to Ollama.
+//
+// When hasDraft is false, drafting is inactive (blockSize=0, draftNumPredict=nil).
+// When hasDraft is true:
+//   - `-draft=none|off|false|""` or `-draft_block=1` disables drafting (blockSize=0, draftNumPredict=0).
+//   - `-draft_block >= 2` sets blockSize=cliDraftBlock and sends draft_num_predict=cliDraftBlock-1.
+//   - `-draft_block == 0` defaults to 8 on mlxrunner (dflash2Depth=7) or 5 on llamacpp
+//     (Ollama's default DraftNumPredict=4, honoring any Modelfile `draft_num_predict` parameter).
+func resolveOllamaDraftBlock(hasDraft bool, runner, modelfileParams string, cliDraftBlock int, cliDraftSpec string) (blockSize int, draftNumPredict *int) {
+	if !hasDraft {
+		return 0, nil
+	}
+	draftSpec := strings.TrimSpace(cliDraftSpec)
+	draftLower := strings.ToLower(draftSpec)
+	draftDisabled := draftSpec == "" || draftLower == "none" || draftLower == "false" || draftLower == "off"
+	if draftDisabled || cliDraftBlock == 1 {
+		zero := 0
+		return 0, &zero
+	}
+	if cliDraftBlock >= 2 {
+		dnp := cliDraftBlock - 1
+		return cliDraftBlock, &dnp
+	}
+	if strings.Contains(strings.ToLower(runner), "mlx") {
+		// Ollama's mlxrunner uses fixed dflash2Depth=7 (block size 8) for DFlash2 models
+		// and does not read options.draft_num_predict.
+		return 8, nil
+	}
+	if n, ok := parseOllamaDraftNumPredict(modelfileParams); ok {
+		if n <= 0 {
+			return 0, nil
+		}
+		return n + 1, &n
+	}
+	const defaultOllamaDraftNumPredict = 4
+	dnp := defaultOllamaDraftNumPredict
+	return dnp + 1, &dnp
 }
 
 func detectOllamaChatTemplate(show *ollamaclient.ShowResponse) (tmpl chatTemplate, stopTokens []string) {
@@ -1183,17 +1284,33 @@ func newOllamaRunner(baseURL, modelName string, raw bool, refDate time.Time, mod
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to Ollama at %s: %w", client.BaseURL(), err)
 	}
-	fmt.Printf("- Ollama: %s (version %s), model %q (raw=%t)\n", client.BaseURL(), ver, modelName, raw)
 	r := &ollamaRunner{
 		client:  client,
 		model:   modelName,
 		version: ver,
 		raw:     raw,
 	}
+	show, showErr := client.Show(context.Background(), modelName)
+	if showErr == nil && show != nil {
+		r.runner = show.Details.Runner
+		r.hasDraft = hasOllamaDraft(show)
+		r.draftBlock, r.draftNumPredict = resolveOllamaDraftBlock(
+			r.hasDraft, r.runner, show.Parameters, *flagDraftBlock, *flagDraft,
+		)
+	}
+	metaParts := []string{fmt.Sprintf("raw=%t", raw)}
+	if r.runner != "" {
+		metaParts = append(metaParts, fmt.Sprintf("runner=%s", r.runner))
+	}
+	if r.draftBlock >= 2 {
+		metaParts = append(metaParts, fmt.Sprintf("draft_block=%d", r.draftBlock))
+	} else if r.hasDraft {
+		metaParts = append(metaParts, "draft=disabled")
+	}
+	fmt.Printf("- Ollama: %s (version %s), model %q (%s)\n", client.BaseURL(), ver, modelName, strings.Join(metaParts, ", "))
 	if raw {
-		show, err := client.Show(context.Background(), modelName)
-		if err != nil {
-			return nil, fmt.Errorf("failed to inspect Ollama model %q for -ollama_raw: %w", modelName, err)
+		if showErr != nil {
+			return nil, fmt.Errorf("failed to inspect Ollama model %q for -ollama_raw: %w", modelName, showErr)
 		}
 		tmpl, stops := detectOllamaChatTemplate(show)
 		if modelRunner != nil {
@@ -1226,9 +1343,10 @@ func (o *ollamaRunner) generate(record promptExample, maxPromptTokens, maxGenTok
 	req := &ollamaclient.GenerateRequest{
 		Model: o.model,
 		Options: &ollamaclient.Options{
-			Temperature: &temp,
-			NumPredict:  &numPredict,
-			NumCtx:      &numCtx,
+			Temperature:     &temp,
+			NumPredict:      &numPredict,
+			NumCtx:          &numCtx,
+			DraftNumPredict: o.draftNumPredict,
 		},
 	}
 	if o.raw {
@@ -1323,8 +1441,12 @@ func main() {
 	var runner *generatorRunner
 	var profSession *commandline.ProfileSession
 	if *flagModel != "" {
+		teacherDraftBlock := 0
+		if teacherSaved != nil {
+			teacherDraftBlock = teacherSaved.Flags.DraftBlock
+		}
 		var err error
-		runner, err = newGeneratorRunner(*flagModel, refDate)
+		runner, err = newGeneratorRunner(*flagModel, refDate, teacherDraftBlock)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "\n%v\n", err)
 			os.Exit(1)
@@ -1378,9 +1500,13 @@ func main() {
 		} else if teacherSaved.Flags.Model != "" {
 			refDesc = fmt.Sprintf("model=%q", teacherSaved.Flags.Model)
 		}
-		fmt.Printf("- Teacher-forced reference: %q (%d examples, %s, prompt_tokens=%d, gen_tokens=%d)\n\n",
+		draftDesc := ""
+		if teacherSaved.Flags.DraftBlock >= 2 {
+			draftDesc = fmt.Sprintf(", draft_block=%d", teacherSaved.Flags.DraftBlock)
+		}
+		fmt.Printf("- Teacher-forced reference: %q (%d examples, %s, prompt_tokens=%d, gen_tokens=%d%s)\n\n",
 			*flagTeacherForced, len(teacherSaved.Examples), refDesc,
-			teacherSaved.Flags.PromptTokens, teacherSaved.Flags.GenTokens)
+			teacherSaved.Flags.PromptTokens, teacherSaved.Flags.GenTokens, draftDesc)
 	}
 
 	var savedOut *savedBenchmark
@@ -1404,6 +1530,9 @@ func main() {
 			flags.Backend = runner.backend.Description()
 			flags.SystemPrompt = runner.systemPrompt
 			flags.Draft = runner.draftName
+			if runner.drafter != nil {
+				flags.DraftBlock = runner.drafter.BlockSize()
+			}
 		} else if ortRun != nil {
 			flags.SystemPrompt = ortRun.systemPrompt
 		} else if ollama != nil && ollama.raw {
@@ -1414,7 +1543,11 @@ func main() {
 		if ollama != nil {
 			flags.OllamaHost = ollama.client.BaseURL()
 			flags.OllamaVersion = ollama.version
+			flags.OllamaRunner = ollama.runner
 			flags.OllamaRaw = ollama.raw
+			if flags.DraftBlock == 0 && ollama.draftBlock >= 2 {
+				flags.DraftBlock = ollama.draftBlock
+			}
 		}
 		if ortRun != nil {
 			flags.ORTEP = ortRun.ep

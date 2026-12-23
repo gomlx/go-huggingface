@@ -39,9 +39,11 @@ type savedFlags struct {
 	Dataset       string `json:"dataset,omitempty"`
 	Model         string `json:"model,omitempty"`
 	Draft         string `json:"draft,omitempty"`
+	DraftBlock    int    `json:"draft_block,omitempty"`
 	Ollama        string `json:"ollama,omitempty"`
 	OllamaHost    string `json:"ollama_host,omitempty"`
 	OllamaVersion string `json:"ollama_version,omitempty"`
+	OllamaRunner  string `json:"ollama_runner,omitempty"`
 	OllamaRaw     bool   `json:"ollama_raw,omitempty"`
 	ORT           string `json:"ort,omitempty"`
 	ORTEP         string `json:"ort_ep,omitempty"`
