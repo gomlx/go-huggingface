@@ -407,8 +407,15 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 		tm.KVCache = m.KVCache
 	}
 	if m.Config.SlidingWindow > 0 && int(mltransformer.LocalLayer) < len(tm.KVCache.MaxSeqLenPerLayerType) {
-		if tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] > m.Config.SlidingWindow {
-			tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] = m.Config.SlidingWindow
+		localCap := m.Config.SlidingWindow + m.draftBlockSize
+		if tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] > localCap {
+			tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] = localCap
+		} else if m.draftBlockSize > 0 && tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] < localCap {
+			tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] = localCap
+		}
+		if int(mltransformer.LocalLayer) < len(tm.KVCache.MinSeqLenPerLayerType) &&
+			tm.KVCache.MinSeqLenPerLayerType[int(mltransformer.LocalLayer)] > localCap {
+			tm.KVCache.MinSeqLenPerLayerType[int(mltransformer.LocalLayer)] = localCap
 		}
 	}
 
@@ -480,4 +487,33 @@ func (m *Model) Forward(
 	}
 	logits, updatedCache = tm.Forward(tokenIds, opts)
 	return logits, updatedCache
+}
+
+// ForwardWithHiddenStates performs the forward pass of the model while also capturing and
+// concatenating the pre-FinalNormalization hidden states of the 0-based transformer layers
+// listed in captureLayers (used by hidden-state-conditioned speculative drafters such as DFlash2).
+//
+// onlyLastTokenLogits overrides Model.OnlyLastTokenLogits for this call so prefill can project
+// only the final token through lm_head while multi-token draft verification projects all block
+// positions.
+func (m *Model) ForwardWithHiddenStates(
+	scope *model.Scope,
+	tokenIds *graph.Node,
+	positionIds *graph.Node,
+	seqLen *graph.Node,
+	attentionMask *graph.Node,
+	cache mltransformer.KVCacheNodes,
+	captureLayers []int,
+	onlyLastTokenLogits bool,
+) (logits *graph.Node, capturedHidden *graph.Node, updatedCache mltransformer.KVCacheNodes) {
+	tm := m.CreateGoMLXModel(scope)
+	opts := mltransformer.CallOptions{
+		PositionIds:         positionIds,
+		Cache:               cache,
+		SeqLen:              seqLen,
+		AttentionMask:       attentionMask,
+		OnlyLastTokenLogits: onlyLastTokenLogits,
+		CaptureHiddenLayers: captureLayers,
+	}
+	return tm.ForwardWithHiddenStates(tokenIds, opts)
 }

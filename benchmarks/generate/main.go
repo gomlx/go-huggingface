@@ -28,6 +28,7 @@ import (
 	"github.com/gomlx/gomlx/ml/layers/attention"
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
+	"github.com/gomlx/gomlx/ml/zoo/transformer/dflash"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/sample"
 	"github.com/gomlx/gomlx/ui/commandline"
 	"k8s.io/klog/v2"
@@ -39,6 +40,8 @@ var (
 	flagWarmup        = flag.Int("warmup", 1, "Number of initial examples skipped from summary timing averages (warm-up). Set to 0 to include all examples.")
 	flagDataset       = flag.String("dataset", datasetDolly, "Dataset to read prompts from: \"dolly\" (databricks-dolly-15k) or \"swebench\" (princeton-nlp/SWE-bench_Verified).")
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
+	flagDraft         = flag.String("draft", "#auto", "Speculative decoding draft model (DFlash / DFlash2): \"#auto\" (default) auto-loads a companion dflash*.gguf in -model's repo when present, a \".gguf\" filename loads it from -model's repo, a HuggingFace repo spec loads an external draft repo, and \"\"/\"none\"/\"off\" disables drafting.")
+	flagDraftBlock    = flag.Int("draft_block", 0, "Override the draft model's block size (1 anchor + block-1 speculated tokens; e.g. 5 matches llama.cpp's n_max=4). 0 uses the draft model's configured block_size.")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
 	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
 	flagOllamaRaw     = flag.Bool("ollama_raw", false, "Send pre-formatted raw prompts (raw: true) to Ollama bypassing its Modelfile template/renderer, matching GoMLX's chat template and -system_prompt.")
@@ -173,10 +176,18 @@ type generatorRunner struct {
 	headDim           int
 	dtype             dtypes.DType
 	tokenizer         tokenizers.Tokenizer
-	promptExec        *model.Exec
-	promptExecDynamic *model.Exec
-	genExec           *model.Exec
-	compiledShapes    map[string]bool
+	promptExec             *model.Exec
+	promptExecDynamic      *model.Exec
+	genExec                *model.Exec
+	dflashModel            *transformer.DFlashModel
+	drafter                *dflash.Drafter
+	draftName              string
+	draftTargetLayers      []int
+	draftSlidingWindow     int
+	draftPromptExec        *model.Exec
+	draftPromptExecDynamic *model.Exec
+	draftVerifyExec        *model.Exec
+	compiledShapes         map[string]bool
 	template          chatTemplate
 	systemPrompt      string
 	prefixIDs         []int
@@ -238,6 +249,58 @@ func newGeneratorRunner(modelRepo string, refDate time.Time) (*generatorRunner, 
 	}
 	fmt.Printf("done (%s, MaxRSS=%s)\n", humanize.Duration(time.Since(start)), humanize.Bytes(support.MaxRSS()))
 
+	var (
+		dflashModel        *transformer.DFlashModel
+		drafter            *dflash.Drafter
+		draftTargetLayers  []int
+		draftSlidingWindow int
+		draftName          string
+	)
+	draftSpec := strings.TrimSpace(*flagDraft)
+	draftLower := strings.ToLower(draftSpec)
+	draftDisabled := draftSpec == "" || draftLower == "none" || draftLower == "false" || draftLower == "off"
+	draftAuto := draftLower == "#auto" || draftLower == "auto"
+	if !draftDisabled && (!draftAuto || len(hfModel.DraftGGUFFiles()) > 0) {
+		fmt.Printf("- Loading DFlash draft model (%q)... ", draftSpec)
+		start = time.Now()
+		var draftErr error
+		switch {
+		case draftAuto:
+			dflashModel, draftErr = hfModel.LoadDFlash(nil)
+		case strings.HasSuffix(draftLower, ".gguf") && !strings.Contains(draftSpec, "/"):
+			dflashModel, draftErr = hfModel.LoadDFlash(nil, draftSpec)
+		default:
+			dflashModel, draftErr = hfModel.LoadDFlash(hub.New(draftSpec))
+		}
+		if draftErr != nil {
+			backend.Finalize()
+			return nil, fmt.Errorf("failed to load draft model %q: %w", draftSpec, draftErr)
+		}
+		if err := dflashModel.LoadStore(backend, store); err != nil {
+			backend.Finalize()
+			return nil, fmt.Errorf("failed to load draft weights into store: %w", err)
+		}
+		fmt.Printf("done (%s, MaxRSS=%s)\n", humanize.Duration(time.Since(start)), humanize.Bytes(support.MaxRSS()))
+		fmt.Printf("- Draft description: %s\n", dflashModel.Description())
+		draftTargetLayers = dflashModel.TargetLayerIDs()
+		draftSlidingWindow = dflashModel.Config.SlidingWindow
+		if dflashModel.GGUFFile != "" {
+			draftName = dflashModel.GGUFFile
+		} else {
+			draftName = draftSpec
+		}
+		// Preserve /dflash/* variables across target graph compilations when donating weights
+		// into shared backend constants so both target and draft weights get pre-packed zero-copy.
+		store.WithKeepUnusedOnDonate(true)
+		dflashGoMLX := dflashModel.CreateGoMLXModel(hfModel, store)
+		if *flagDraftBlock >= 2 {
+			dflashGoMLX.WithBlockSize(*flagDraftBlock)
+			hfModel.WithDraftBlockSize(*flagDraftBlock)
+		}
+		drafter = dflash.NewDrafter(dflashGoMLX).
+			WithDonateStore(*flagDonateStore)
+	}
+
 	tokenizer, err := hfModel.GetTokenizer()
 	if err != nil {
 		backend.Finalize()
@@ -283,10 +346,15 @@ func newGeneratorRunner(modelRepo string, refDate time.Time) (*generatorRunner, 
 
 	fmt.Println()
 	return &generatorRunner{
-		backend:        backend,
-		store:          store,
-		hfModel:        hfModel,
-		kvCacheConfig:  kvCacheConfig,
+		backend:           backend,
+		store:             store,
+		hfModel:           hfModel,
+		dflashModel:       dflashModel,
+		drafter:            drafter,
+		draftName:          draftName,
+		draftTargetLayers:  draftTargetLayers,
+		draftSlidingWindow: draftSlidingWindow,
+		kvCacheConfig:     kvCacheConfig,
 		numKVHeads:     tm.NumKVHeads,
 		headDim:        tm.HeadDim,
 		dtype:          tm.DType,
@@ -310,6 +378,18 @@ func (r *generatorRunner) close() {
 	}
 	if r.genExec != nil {
 		r.genExec.Finalize()
+	}
+	if r.draftPromptExec != nil {
+		r.draftPromptExec.Finalize()
+	}
+	if r.draftPromptExecDynamic != nil {
+		r.draftPromptExecDynamic.Finalize()
+	}
+	if r.draftVerifyExec != nil {
+		r.draftVerifyExec.Finalize()
+	}
+	if r.drafter != nil {
+		r.drafter.Finalize()
 	}
 	if r.onnxState != nil {
 		r.onnxState.close()
@@ -456,6 +536,10 @@ type genResult struct {
 	totalTime            time.Duration
 	compileTime          time.Duration
 	compileCount         int
+	draftSteps           int
+	draftProposed        int
+	draftAccepted        int
+	draftPosAccepted     []int
 	teacherForced        bool
 	teacherExactMatch    bool
 	teacherMatchedTokens int
@@ -628,6 +712,9 @@ func extractSingleToken(t *tensors.Tensor) (int, error) {
 // When ref != nil, each decode step feeds the saved reference token while checking whether GoMLX's
 // own greedy prediction matches it. When ref == nil, it runs free-running greedy generation.
 func (r *generatorRunner) generate(record promptExample, maxPromptTokens, maxGenTokens int, ref *teacherRef) (genResult, error) {
+	if r.drafter != nil {
+		return r.generateWithDraft(record, maxPromptTokens, maxGenTokens, ref)
+	}
 	promptIDs := r.encodePrompt(record, maxPromptTokens)
 	promptLen := len(promptIDs)
 	maxTotalLen := maxPromptTokens + maxGenTokens
@@ -1316,6 +1403,7 @@ func main() {
 		if runner != nil {
 			flags.Backend = runner.backend.Description()
 			flags.SystemPrompt = runner.systemPrompt
+			flags.Draft = runner.draftName
 		} else if ortRun != nil {
 			flags.SystemPrompt = ortRun.systemPrompt
 		} else if ollama != nil && ollama.raw {
@@ -1346,7 +1434,9 @@ func main() {
 	recordIdx := 0
 	count := 0
 	type gomlxTotals struct {
-		promptTokens, genTokens, decodeTokens int
+		promptTokens, genTokens, decodeTokens     int
+		draftSteps, draftProposed, draftAccepted  int
+		draftPosAccepted                          []int
 		ttft, decodeTime, decodeCPUTime, totalTime time.Duration
 	}
 	type ollamaTotals struct {
@@ -1443,6 +1533,17 @@ func main() {
 				dst.promptTokens += res.promptTokens
 				dst.genTokens += res.genTokens
 				dst.decodeTokens += decodeToks
+				dst.draftSteps += res.draftSteps
+				dst.draftProposed += res.draftProposed
+				dst.draftAccepted += res.draftAccepted
+				if len(res.draftPosAccepted) > len(dst.draftPosAccepted) {
+					grown := make([]int, len(res.draftPosAccepted))
+					copy(grown, dst.draftPosAccepted)
+					dst.draftPosAccepted = grown
+				}
+				for i, c := range res.draftPosAccepted {
+					dst.draftPosAccepted[i] += c
+				}
 				dst.ttft += res.ttft
 				dst.decodeTime += res.decodeTime
 				dst.decodeCPUTime += res.decodeCPUTime
@@ -1547,6 +1648,9 @@ func main() {
 					TotalDurationSec:   res.totalTime.Seconds(),
 					CompileDurationSec: res.compileTime.Seconds(),
 					CompileCount:       res.compileCount,
+					DraftSteps:         res.draftSteps,
+					DraftProposed:      res.draftProposed,
+					DraftAccepted:      res.draftAccepted,
 				}
 				if res.rawText != res.text {
 					run.RawResponse = res.rawText
@@ -1576,13 +1680,22 @@ func main() {
 				if res.compileCount > 0 {
 					compileDesc = fmt.Sprintf(", compile=%s (%d)", humanize.Duration(res.compileTime), res.compileCount)
 				}
-				fmt.Printf("\n[GoMLX Stats: prompt=%s, gen=%d tok, TTFT=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), total=%s%s, MaxRSS=%s]\n",
+				draftDesc := ""
+				if res.draftSteps > 0 {
+					accPct := 0.0
+					if res.draftProposed > 0 {
+						accPct = 100.0 * float64(res.draftAccepted) / float64(res.draftProposed)
+					}
+					meanLen := float64(res.draftAccepted+res.draftSteps) / float64(res.draftSteps)
+					draftDesc = fmt.Sprintf(", draft=%.2f tok/step (%.1f%% acc, %d steps)", meanLen, accPct, res.draftSteps)
+				}
+				fmt.Printf("\n[GoMLX Stats: prompt=%s, gen=%d tok, TTFT=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), total=%s%s%s, MaxRSS=%s]\n",
 					promptDesc, res.genTokens,
 					humanize.Duration(res.ttft), prefillTPS,
 					humanize.Duration(res.decodeTime), decodeTPS,
 					humanize.Duration(cpuPerTok), cpuCores,
 					humanize.Duration(res.totalTime),
-					compileDesc,
+					compileDesc, draftDesc,
 					humanize.Bytes(support.MaxRSS()))
 
 				if res.teacherForced {
@@ -1853,6 +1966,9 @@ func main() {
 					TotalDurationSec:   sumTime.Seconds(),
 					CompileDurationSec: totalCompileTime.Seconds(),
 					CompileCount:       totalCompileCount,
+					DraftSteps:         sumGoMLX.draftSteps,
+					DraftProposed:      sumGoMLX.draftProposed,
+					DraftAccepted:      sumGoMLX.draftAccepted,
 					MaxRSSBytes:        maxRSS,
 				}
 			}
@@ -1863,6 +1979,24 @@ func main() {
 					humanize.Duration(sumDecodeTime), avgDecodeTPS,
 					humanize.Duration(avgCPUPerTok), avgCPUCores,
 					humanize.Duration(sumTime))
+			}
+			if sumGoMLX.draftSteps > 0 {
+				accPct := 0.0
+				if sumGoMLX.draftProposed > 0 {
+					accPct = 100.0 * float64(sumGoMLX.draftAccepted) / float64(sumGoMLX.draftProposed)
+				}
+				meanLen := float64(sumGoMLX.draftAccepted+sumGoMLX.draftSteps) / float64(sumGoMLX.draftSteps)
+				posSummary := ""
+				if len(sumGoMLX.draftPosAccepted) > 0 {
+					showN := min(len(sumGoMLX.draftPosAccepted), 6)
+					parts := make([]string, showN)
+					for i := range showN {
+						parts[i] = fmt.Sprintf("%.3f", float64(sumGoMLX.draftPosAccepted[i])/float64(sumGoMLX.draftSteps))
+					}
+					posSummary = fmt.Sprintf(", acc/pos=(%s)", strings.Join(parts, ", "))
+				}
+				fmt.Printf("GoMLX  - Draft: %.2f tok/step (%.1f%% accepted, %d/%d draft tokens across %d steps%s)\n",
+					meanLen, accPct, sumGoMLX.draftAccepted, sumGoMLX.draftProposed, sumGoMLX.draftSteps, posSummary)
 			}
 			if totalCompileCount > 0 {
 				fmt.Printf("GoMLX  - JIT Compile: %s (%d graph(s), discounted from timings)\n",

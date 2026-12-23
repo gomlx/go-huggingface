@@ -38,6 +38,7 @@ type savedFlags struct {
 	Warmup        int    `json:"warmup,omitempty"`
 	Dataset       string `json:"dataset,omitempty"`
 	Model         string `json:"model,omitempty"`
+	Draft         string `json:"draft,omitempty"`
 	Ollama        string `json:"ollama,omitempty"`
 	OllamaHost    string `json:"ollama_host,omitempty"`
 	OllamaVersion string `json:"ollama_version,omitempty"`
@@ -106,6 +107,9 @@ type savedGoMLXSummary struct {
 	TotalDurationSec   float64 `json:"total_duration_sec"`
 	CompileDurationSec float64 `json:"compile_duration_sec,omitempty"`
 	CompileCount       int     `json:"compile_count,omitempty"`
+	DraftSteps         int     `json:"draft_steps,omitempty"`
+	DraftProposed      int     `json:"draft_proposed,omitempty"`
+	DraftAccepted      int     `json:"draft_accepted,omitempty"`
 	MaxRSSBytes        int64   `json:"max_rss_bytes,omitempty"`
 }
 
@@ -164,6 +168,9 @@ type savedGoMLXRun struct {
 	TotalDurationSec   float64 `json:"total_duration_sec"`
 	CompileDurationSec float64 `json:"compile_duration_sec,omitempty"`
 	CompileCount       int     `json:"compile_count,omitempty"`
+	DraftSteps         int     `json:"draft_steps,omitempty"`
+	DraftProposed      int     `json:"draft_proposed,omitempty"`
+	DraftAccepted      int     `json:"draft_accepted,omitempty"`
 	TeacherMatchedToks int     `json:"teacher_matched_tokens,omitempty"`
 	TeacherTotalToks   int     `json:"teacher_total_tokens,omitempty"`
 	TeacherExactMatch  *bool   `json:"teacher_exact_match,omitempty"`

@@ -51,6 +51,7 @@ type Model struct {
 	approximateGelu     *bool
 	forceFloat32        bool
 	onlyLastTokenLogits bool
+	draftBlockSize      int
 
 	tokenizer tokenizers.Tokenizer
 	KVCache   *mltransformer.KVCache
@@ -80,6 +81,23 @@ func (m *Model) WithOnlyLastTokenLogits(enabled bool) *Model {
 // OnlyLastTokenLogits returns whether Forward projects only the last token through lm_head.
 func (m *Model) OnlyLastTokenLogits() bool {
 	return m.onlyLastTokenLogits
+}
+
+// WithDraftBlockSize configures the speculative decoding block size (e.g. 16 for DFlash2)
+// so sliding-window (LocalLayer) KV caches allocate at least SlidingWindow + draftBlockSize
+// slots, preventing multi-token verification writes from overwriting valid tokens inside the
+// anchor's sliding window before attention runs.
+func (m *Model) WithDraftBlockSize(blockSize int) *Model {
+	if blockSize < 0 {
+		blockSize = 0
+	}
+	m.draftBlockSize = blockSize
+	return m
+}
+
+// DraftBlockSize returns the configured speculative decoding block size (0 if disabled).
+func (m *Model) DraftBlockSize() int {
+	return m.draftBlockSize
 }
 
 // WithMMap configures whether to use memory-mapped files (mmap) when reading tensors,
