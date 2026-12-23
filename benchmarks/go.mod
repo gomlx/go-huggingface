@@ -4,10 +4,10 @@ go 1.27
 
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/gomlx/compute v0.1.46-0.20261220221200-8a7e6b1c6c40
-	github.com/gomlx/go-huggingface v0.4.54-0.20261222121733-20003f72eef8
-	github.com/gomlx/gomlx v0.28.53-0.20261222121713-2c16429b3782
-	github.com/gomlx/onnx-gomlx v0.5.50-0.20261222121759-f9457105b903
+	github.com/gomlx/compute v0.1.46-0.20261223171913-b42042e1ff72
+	github.com/gomlx/go-huggingface v0.4.54-0.20261223173056-405b3b39e918
+	github.com/gomlx/gomlx v0.28.53-0.20261223173035-9cf78564cef9
+	github.com/gomlx/onnx-gomlx v0.5.50-0.20261223173123-1559b8473f6f
 	github.com/stretchr/testify v1.11.1
 	k8s.io/klog/v2 v2.140.0
 )
@@ -27,11 +27,11 @@ require (
 	github.com/eliben/go-sentencepiece v0.7.0 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/gofrs/flock v0.13.0 // indirect
-	github.com/gomlx/compute-cuda v0.1.11-0.20261221104438-3438d99a52d3 // indirect
-	github.com/gomlx/compute-onnx v0.1.47-0.20261221104458-f8c3e8921d17 // indirect
+	github.com/gomlx/compute-cuda v0.1.11-0.20261223172749-9476e2a665f7 // indirect
+	github.com/gomlx/compute-onnx v0.1.47-0.20261223172811-4d77e896172b // indirect
 	github.com/gomlx/exceptions v0.0.3 // indirect
-	github.com/gomlx/go-darwinml v0.1.24-0.20261221104446-19f32b96e8bc // indirect
-	github.com/gomlx/go-xla v0.4.46-0.20261221104509-ebeeba93e939 // indirect
+	github.com/gomlx/go-darwinml v0.1.24-0.20261223172758-ee9d2f1eaf03 // indirect
+	github.com/gomlx/go-xla v0.4.46-0.20261223172823-3ba16c6d970f // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.18.5 // indirect
 	github.com/lucasb-eyer/go-colorful v1.3.0 // indirect
