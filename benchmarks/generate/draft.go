@@ -312,8 +312,12 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 		return genResult{}, err
 	}
 
-	// If prompt was right-padded to bucketLen > promptLen, trim pendingHidden to [1, promptLen, D].
-	if pendingHidden != nil && pendingHidden.Shape().Dimensions[1] > promptLen {
+	// If prompt was right-padded to bucketLen > promptLen and exceeds the draft sliding window,
+	// trim pendingHidden to [1, promptLen, D] so Propose's long-prompt tail trim keeps real prompt
+	// tokens rather than padding. (When bucketLen <= SlidingWindow, dflash.Drafter masks out
+	// trailing slots >= promptLen directly on-device without a host copy.)
+	if pendingHidden != nil && pendingHidden.Shape().Dimensions[1] > promptLen &&
+		r.draftSlidingWindow > 0 && pendingHidden.Shape().Dimensions[1] > r.draftSlidingWindow {
 		trimmed, err := sliceHiddenPrefix(pendingHidden, promptLen)
 		pendingHidden.FinalizeAll()
 		pendingHidden = nil
@@ -606,17 +610,11 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 				break
 			}
 
-			// 6. Keep committed hidden states [1, numCommitted, D] for the next DFlash2 Propose step.
-			if numCommitted == blockSize {
-				pendingHidden = verifyHidden
-			} else {
-				sliced, err := sliceHiddenPrefix(verifyHidden, numCommitted)
-				verifyHidden.FinalizeAll()
-				if err != nil {
-					return genResult{}, err
-				}
-				pendingHidden = sliced
-			}
+			// 6. Pass unsliced [1, blockSize, D] verify hidden states directly on-device to DFlash2.
+			// Drafter writes them in-place via DynamicUpdateSlice at contextPos=anchorPos and masks
+			// out uncommitted slots >= anchorPos+numCommitted, eliminating host D2H+H2D copies and
+			// keeping a single fixed-shape Draft graph / CUDA Graph across all verify steps.
+			pendingHidden = verifyHidden
 
 			decodeTime += time.Since(stepStart)
 			decodeCPUTime += support.CPUTime() - stepCPUStart
