@@ -1,0 +1,785 @@
+{
+  "created_at": "2026-12-23T01:40:58+01:00",
+  "flags": {
+    "n": 50,
+    "ex": 1,
+    "warmup": 1,
+    "dataset": "swebench",
+    "ollama": "muse-glimmer-1.5:30b-nvfp4-nodraft",
+    "ollama_host": "http://localhost:11434",
+    "ollama_version": "0.40.25",
+    "ollama_raw": true,
+    "prompt_tokens": 8192,
+    "gen_tokens": 128,
+    "system_prompt": "You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: 2026-12-23.\n\nReasoning strength: 512.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".",
+    "donate_store": true,
+    "mmap": false,
+    "force_f32": false
+  },
+  "summary": {
+    "examples_count": 50,
+    "warm_examples": 49,
+    "ollama": {
+      "prompt_tokens": 51824,
+      "gen_tokens": 6262,
+      "prefill_duration_sec": 20.848640454,
+      "prefill_tok_per_sec": 2485.7256334936264,
+      "decode_duration_sec": 102.285708447,
+      "decode_tok_per_sec": 61.22067388568458,
+      "wall_duration_sec": 125.227676732
+    }
+  },
+  "examples": {
+    "1": {
+      "category": "astropy/astropy | astropy__astropy-12907 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `separability_matrix` function incorrectly handled nested compound models because it only examined the immediate children of a compound model. When a child was itself a compound model, it treated all of its inputs and outputs as a single inseparable block, rather than recursing into the nested structure to determine the true separability of its sub-components.\n\nTo fix this, the `_separable` helper was updated to recursively process nested compound models. For a nested `\u0026` (parallel) compound, the separability matrix is now built by concatenating the matrices of its sub-models along the diagonal, preserving the independence between branches. For a nested `",
+        "done_reason": "length",
+        "prompt_tokens": 531,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.185406084,
+        "prefill_tok_per_sec": 2863.9836867489203,
+        "decode_duration_sec": 2.064264891,
+        "decode_tok_per_sec": 62.00754591044391,
+        "wall_duration_sec": 2.28559722,
+        "load_duration_sec": 0.004786471
+      }
+    },
+    "10": {
+      "category": "astropy/astropy | astropy__astropy-14309 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `is_fits` identifier in `astropy/io/fits/connect.py` unconditionally accessed `args[0]` to check for an HDU object. When `identify_format` is called for a write operation with no positional arguments (e.g. `identify_format(\"write\", Table, \"bububu.ecsv\", None, [], {})`), `args` is empty, causing an `IndexError`. The fix guards the check with `len(args) \u003e 0` and also handles the case where `filepath` is `None` (e.g. when a file object is passed instead), which previously would have raised `",
+        "done_reason": "length",
+        "prompt_tokens": 1499,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.549706957,
+        "prefill_tok_per_sec": 2726.907456621474,
+        "decode_duration_sec": 2.092008304,
+        "decode_tok_per_sec": 61.18522558216384,
+        "wall_duration_sec": 2.67786962,
+        "load_duration_sec": 0.007565554
+      }
+    },
+    "11": {
+      "category": "astropy/astropy | astropy__astropy-14365 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The QDP reader used case-sensitive regular expressions to recognise commands such as `READ SERR`, `READ TERR`, `READ NO`, `READ TABLE`, `NO`, `TABLE`, `DATA`, `INCLUDE`, `EXCLUDE`, `DROP`, `ALIAS`, `REDRAW`, `RESET`, `COMMENT`, `TITLE`, `TELESCOP`, `INSTRUME`, `OBJECT`, `FILTER`, `DATE`, `OBSERVER`, `ORIGIN`, `EPOCH`, `EXPOSURE`, `MISSION`, `PROGRAM`, `PROPOSAL`, `PI`, `OBSID`, `TIME`, `DATE-",
+        "done_reason": "length",
+        "prompt_tokens": 1026,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.386297181,
+        "prefill_tok_per_sec": 2655.9862470236353,
+        "decode_duration_sec": 2.077538481,
+        "decode_tok_per_sec": 61.611373830432555,
+        "wall_duration_sec": 2.501566075,
+        "load_duration_sec": 0.004718791
+      }
+    },
+    "12": {
+      "category": "astropy/astropy | astropy__astropy-14369 (1-4 hours)",
+      "ollama": {
+        "text": "The CDS unit parser incorrectly handled multiple slashes by treating the first slash as a division of the entire remaining expression, rather than left-to-right division. This caused units like `10+3J/m/s/kpc2` to be parsed as `J * s / (m * kpc2)` instead of `J / (m * s * kpc2)`. The fix rewrites the CDS parser to parse a sequence of factors separated by `/` or `*`, applying each operator sequentially, and correctly handles parenthesized groups and powers.\n\n```diff\ndiff --git a/astropy/units/format/cds.py",
+        "done_reason": "length",
+        "prompt_tokens": 1479,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.552552162,
+        "prefill_tok_per_sec": 2676.670370172219,
+        "decode_duration_sec": 2.091550983,
+        "decode_tok_per_sec": 61.198603830543114,
+        "wall_duration_sec": 2.676242769,
+        "load_duration_sec": 0.004720951
+      }
+    },
+    "13": {
+      "category": "astropy/astropy | astropy__astropy-14508 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The float formatting in `Card._format_float` used `f\"{value:.16G}\"`, which can produce unnecessarily long representations (e.g. `0.009125` → `0.009124999999999999`) and force comment truncation. Python's `str`/`repr` for floats already gives the shortest string that round-trips, so use that instead, falling back to the previous formatting only if it exceeds the 20-character FITS limit.\n\n```diff\ndiff --git a/astropy/io/fits/card.py b/astropy/io/fits/card.py\nindex 0b0b0",
+        "done_reason": "length",
+        "prompt_tokens": 1162,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.423468559,
+        "prefill_tok_per_sec": 2744.005370183811,
+        "decode_duration_sec": 2.07362023,
+        "decode_tok_per_sec": 61.72779284661975,
+        "wall_duration_sec": 2.5277738100000002,
+        "load_duration_sec": 0.004212266
+      }
+    },
+    "14": {
+      "category": "astropy/astropy | astropy__astropy-14539 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `Q` (64-bit variable-length array) format was not handled in `TableDataDiff`, causing the generic array comparison to misinterpret the heap descriptor. Adding `Q` alongside `P` ensures both variable-length types are compared element-by-element.\n\n```diff\ndiff --git a/astropy/io/fits/diff.py b/astropy/io/fits/diff.py\n--- a/astropy/io/fits/diff.py\n+++ b/astropy/io/fits/diff.py\n@@ -1449,7 +1449,7 @@ class TableDataDiff(_BaseDiff):\n                 arrb.dtype,",
+        "done_reason": "length",
+        "prompt_tokens": 836,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.315748588,
+        "prefill_tok_per_sec": 2647.6761314923124,
+        "decode_duration_sec": 2.101809901,
+        "decode_tok_per_sec": 60.89989391481127,
+        "wall_duration_sec": 2.454928299,
+        "load_duration_sec": 0.004849111
+      }
+    },
+    "15": {
+      "category": "astropy/astropy | astropy__astropy-14598 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The bug is in the FITS card string parsing logic in `astropy/io/fits/card.py`. When a string value contains doubled single quotes (`''`, representing an escaped quote in FITS), the parser incorrectly treats the second quote as the closing delimiter in certain column positions, causing data loss on round-trip.\n\nThe root cause is in `_parse_value` and `_get_string_value`: the code checks for the closing quote by looking at the next character, but when the string is long enough that the closing quote falls near the 80-column card boundary, the logic for detecting an escaped quote (`''`) fails. Specifically, `_get",
+        "done_reason": "length",
+        "prompt_tokens": 1144,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.425761988,
+        "prefill_tok_per_sec": 2686.9472433974074,
+        "decode_duration_sec": 2.057712845,
+        "decode_tok_per_sec": 62.20498662436059,
+        "wall_duration_sec": 2.516003482,
+        "load_duration_sec": 0.004761141
+      }
+    },
+    "16": {
+      "category": "astropy/astropy | astropy__astropy-14995 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The mask propagation in `NDDataMixin._handle_mask` was changed in v5.3 to check `operand is None` instead of `operand.mask is None`. When the second operand is an `NDData` object without a mask, the code fell through to `handle_mask(self.mask, operand.mask)` with `operand.mask=None`, producing `None` entries or `TypeError` for `bitwise_or`. Restoring the `operand.mask is None` check returns a deepcopy of the first operand's mask, as in v5.2, and makes multiplication commutative.\n\n```",
+        "done_reason": "stop",
+        "prompt_tokens": 2374,
+        "gen_tokens": 118,
+        "prefill_duration_sec": 0.955328424,
+        "prefill_tok_per_sec": 2485.0092809548814,
+        "decode_duration_sec": 1.95637598,
+        "decode_tok_per_sec": 60.315604570037706,
+        "wall_duration_sec": 2.927190426,
+        "load_duration_sec": 0.005070163
+      }
+    },
+    "17": {
+      "category": "astropy/astropy | astropy__astropy-7166 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `InheritDocstrings` metaclass only copied docstrings for plain functions, so properties (and other descriptors) defined in a subclass without a docstring never inherited the base-class docstring. The fix extends the check to data descriptors such as `property`, while preserving the existing behaviour for functions and avoiding overwriting explicitly defined docstrings.\n\n```diff\ndiff --git a/astropy/utils/decorators.py b/astropy/utils/decorators.py\nindex 0b0b0b0..1a2a2a2 100644\n--- a/astropy/utils/decorators.py\n+++ b",
+        "done_reason": "length",
+        "prompt_tokens": 483,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.177005513,
+        "prefill_tok_per_sec": 2728.728567906244,
+        "decode_duration_sec": 2.071644236,
+        "decode_tok_per_sec": 61.78667059511467,
+        "wall_duration_sec": 2.28522072,
+        "load_duration_sec": 0.004863422
+      }
+    },
+    "18": {
+      "category": "astropy/astropy | astropy__astropy-7336 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `quantity_input` decorator attempted to validate the return value by calling `.to()` on it, assuming any annotated return type was a unit. For constructors annotated `-\u003e None`, the return value is `None`, which has no `to` method. The fix skips return-value validation when the annotation is `None` (or the string `'None'`), while preserving existing behavior for unit-annotated returns.\n\n```diff\ndiff --git a/astropy/units/decorators.py b/astropy/units/decorators.py\nindex 0b0b0b0..1a2b3c4",
+        "done_reason": "length",
+        "prompt_tokens": 622,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.228401552,
+        "prefill_tok_per_sec": 2723.2739644431135,
+        "decode_duration_sec": 2.106799636,
+        "decode_tok_per_sec": 60.75565887367564,
+        "wall_duration_sec": 2.372011913,
+        "load_duration_sec": 0.004964533
+      }
+    },
+    "19": {
+      "category": "astropy/astropy | astropy__astropy-7606 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `Unit.__eq__` method unconditionally attempted to convert the comparison operand with `Unit(other, parse_strict='silent')`, which raises `TypeError` for `None` (and other invalid inputs). Equality should return `False` for non-unit objects rather than raising. The fix guards the conversion with a `try/except TypeError` and returns `False` on failure, while preserving the existing `UnrecognizedUnit` name comparison.\n\n```diff\ndiff --git a/astropy/units/core.py b/astropy/units/core.py\nindex 1a2b3c4..5d6",
+        "done_reason": "length",
+        "prompt_tokens": 534,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.193210051,
+        "prefill_tok_per_sec": 2763.8313702427417,
+        "decode_duration_sec": 2.068288848,
+        "decode_tok_per_sec": 61.88690720049756,
+        "wall_duration_sec": 2.298311283,
+        "load_duration_sec": 0.00471654
+      }
+    },
+    "2": {
+      "category": "astropy/astropy | astropy__astropy-13033 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The misleading `ValueError` in `TimeSeries._check` assumed `time` was the only required column. When subclasses add required columns (e.g. `LombScargle` requires `time`, `x`, `y`), removing one produced `expected 'time' ... but found 'time'`. The check now compares the full `_required_columns` list against the actual leading columns and reports both lists, and `remove_column`/`remove_columns` are overridden to raise a clear error before mutating the table when a required column is targeted.\n\n```diff\ndiff --git a/astropy/timeseries/core.py",
+        "done_reason": "length",
+        "prompt_tokens": 2116,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 1.04445308,
+        "prefill_tok_per_sec": 2025.9406961584143,
+        "decode_duration_sec": 2.143067134,
+        "decode_tok_per_sec": 59.72748028713878,
+        "wall_duration_sec": 3.385314524,
+        "load_duration_sec": 0.00594829
+      }
+    },
+    "20": {
+      "category": "astropy/astropy | astropy__astropy-7671 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `minversion` helper was changed to use `distutils.version.LooseVersion` directly, which raises `TypeError` when comparing versions containing mixed numeric and string components (e.g. `1.14.3` vs `1.14dev`) due to a known Python bug. Restoring the pre-existing regular-expression sanitization that strips non-numeric suffixes before comparison fixes the failure while avoiding a dependency on `pkg_resources`.\n\n```diff\ndiff --git a/astropy/utils/introspection.py b/astropy/utils/introspection.py\nindex 0b0b0b0..1a2b3",
+        "done_reason": "length",
+        "prompt_tokens": 803,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.293432308,
+        "prefill_tok_per_sec": 2736.5766417241284,
+        "decode_duration_sec": 2.107368423,
+        "decode_tok_per_sec": 60.73926068313305,
+        "wall_duration_sec": 2.4525661530000002,
+        "load_duration_sec": 0.018499298
+      }
+    },
+    "21": {
+      "category": "astropy/astropy | astropy__astropy-8707 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `Header.fromstring` and `Card.fromstring` methods assumed Python 2 `str` (bytes) semantics. On Python 3 they failed when given `bytes` objects, even though the documentation describes the input as a byte string. The fix decodes `bytes` input to ASCII `str` before parsing, while preserving existing behavior for `str` input.\n\n**`astropy/io/fits/card.py` – `Card.fromstring`:**\nAdded a check at the start of the method: if the input is `bytes`, decode it as ASCII. This allows `Card.fromstring(b'...')` to work",
+        "done_reason": "length",
+        "prompt_tokens": 395,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.159194261,
+        "prefill_tok_per_sec": 2481.2452252911303,
+        "decode_duration_sec": 2.069032195,
+        "decode_tok_per_sec": 61.864672917764814,
+        "wall_duration_sec": 2.265408734,
+        "load_duration_sec": 0.005245085
+      }
+    },
+    "22": {
+      "category": "astropy/astropy | astropy__astropy-8872 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `float16` upgrade was caused by a check that only allowed `float32` and above to keep their dtype, promoting all smaller inexact types to `float64`. Changing the check to allow any inexact type preserves `float16` (and other low-precision types) while still promoting integers and other exact types.\n\n```diff\ndiff --git a/astropy/units/quantity.py b/astropy/units/quantity.py\nindex 0b0b0b0..1a2a2a2 100644\n--- a/astropy/units/quantity.py\n+++ b/astropy",
+        "done_reason": "length",
+        "prompt_tokens": 619,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.227688776,
+        "prefill_tok_per_sec": 2718.6232491319643,
+        "decode_duration_sec": 2.097096836,
+        "decode_tok_per_sec": 61.03676177593547,
+        "wall_duration_sec": 2.367055864,
+        "load_duration_sec": 0.010687931
+      }
+    },
+    "23": {
+      "category": "django/django | django__django-10097 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `URLValidator` regex allowed unencoded `:`, `@`, and `/` in the userinfo part, so URLs such as `http://foo/bar@example.com` were incorrectly accepted. The fix restricts the username/password character class to exclude those delimiters (while still allowing percent-encoded forms), and adds regression tests for invalid userinfo URLs.\n\n```diff\ndiff --git a/django/core/validators.py b/django/core/validators.py\nindex 0b0b0b0..1a2b3c4 100644\n--- a/django/core/validators.py\n+++ b/django/core/validators.py",
+        "done_reason": "length",
+        "prompt_tokens": 752,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.293305797,
+        "prefill_tok_per_sec": 2563.8770446804365,
+        "decode_duration_sec": 2.055164108,
+        "decode_tok_per_sec": 62.2821309022199,
+        "wall_duration_sec": 2.397161542,
+        "load_duration_sec": 0.004281657
+      }
+    },
+    "24": {
+      "category": "django/django | django__django-10554 (1-4 hours)",
+      "ollama": {
+        "text": "The issue is that `QuerySet.order_by()` and `values_list()` mutate the underlying query in place when the queryset is already evaluated, instead of cloning it. For combined querysets (e.g. `union()`), the ordering is stored on the combined query and the `ORDER BY` clause is generated from the first query's annotations. Mutating the original queryset's query therefore corrupts the combined query, producing an invalid `ORDER BY (4)` position.\n\nFixing this requires ensuring that `order_by()` and `values_list()` (and related methods that modify the query) always work on a clone when the queryset has",
+        "done_reason": "length",
+        "prompt_tokens": 1093,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.41183459,
+        "prefill_tok_per_sec": 2653.9781420497,
+        "decode_duration_sec": 2.104219708,
+        "decode_tok_per_sec": 60.83014977635596,
+        "wall_duration_sec": 2.548007032,
+        "load_duration_sec": 0.004288726
+      }
+    },
+    "25": {
+      "category": "django/django | django__django-10880 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `Count` aggregate with `distinct=True` and a `Case` expression was generating invalid SQL because the `DISTINCT` keyword was concatenated directly to the `CASE` expression without a separating space. The `Aggregate` class builds its SQL by joining the distinct flag and the expression with an empty string, which works for simple column references but fails when the expression starts with a keyword like `CASE`.\n\nFixing this by ensuring a space is inserted between `DISTINCT` and the expression when the expression is a `Case` (or more generally, when a space is needed) restores correct SQL generation.\n\n**Test report:**\n-",
+        "done_reason": "length",
+        "prompt_tokens": 305,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.128268856,
+        "prefill_tok_per_sec": 2377.8180418167917,
+        "decode_duration_sec": 2.085469838,
+        "decode_tok_per_sec": 61.377056463570874,
+        "wall_duration_sec": 2.25064301,
+        "load_duration_sec": 0.005196674
+      }
+    },
+    "26": {
+      "category": "django/django | django__django-10914 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The default for `FILE_UPLOAD_PERMISSIONS` was `None`, which led to inconsistent permissions depending on whether an upload was stored in memory or via a temporary file (0o600 vs. umask-dependent). Setting the default to `0o644` makes uploaded files consistently readable, matching the behaviour discussed on django-developers and the accepted ticket.\n\n* `django/conf/global_settings.py`: change `FILE_UPLOAD_PERMISSIONS = None` to `0o644`.\n* `django/core/files/storage.py`: `FileSystemStorage._save()` now always applies `os.chmod(..., self.file_permissions)` when set, instead of only when",
+        "done_reason": "length",
+        "prompt_tokens": 1484,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.562437878,
+        "prefill_tok_per_sec": 2638.513617320774,
+        "decode_duration_sec": 2.10193067,
+        "decode_tok_per_sec": 60.89639483684779,
+        "wall_duration_sec": 2.700125824,
+        "load_duration_sec": 0.005527377
+      }
+    },
+    "27": {
+      "category": "django/django | django__django-10973 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `psql` client in the PostgreSQL backend used `subprocess.Popen` with a temporary file containing the password, which is fragile and leaks the password to the filesystem. Since Django 2.1 requires Python 3.5+, `subprocess.run` is available and can pass a custom environment. This change replaces the temporary-file approach with `PGPASSWORD` in the subprocess environment, simplifying the code and improving reliability.\n\n```diff\ndiff --git a/django/db/backends/postgresql/client.py b/django/db/backends/postgresql/client.py\nindex 0b0b0b0..1111111",
+        "done_reason": "length",
+        "prompt_tokens": 273,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.113389299,
+        "prefill_tok_per_sec": 2407.6346040378994,
+        "decode_duration_sec": 2.062912927,
+        "decode_tok_per_sec": 62.0481835780362,
+        "wall_duration_sec": 2.212234553,
+        "load_duration_sec": 0.004504729
+      }
+    },
+    "28": {
+      "category": "django/django | django__django-10999 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `parse_duration()` regex allowed a minus sign on individual components, so `-00:01:01` was parsed as `(-0):(+1):(+1)` instead of negating the whole duration, and `-01:01` was parsed as `(-1):(+1)`. A leading minus should negate the entire value, while a minus after a colon is invalid.\n\nFix the regex to only allow an optional leading `-` for the whole duration, and update the parser to apply the sign to the resulting `timedelta`. This also handles negative days and fractional seconds correctly.\n\n```diff\ndiff --git a/d",
+        "done_reason": "length",
+        "prompt_tokens": 673,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.246263585,
+        "prefill_tok_per_sec": 2732.8441596430102,
+        "decode_duration_sec": 2.093319098,
+        "decode_tok_per_sec": 61.14691263376608,
+        "wall_duration_sec": 2.379699065,
+        "load_duration_sec": 0.005647868
+      }
+    },
+    "29": {
+      "category": "django/django | django__django-11066 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `RenameContentType` operation was saving the updated content type without specifying the database, causing the save to be routed to the default database instead of the one being migrated. Passing `using=db` to `save()` ensures the update is performed on the correct database, bypassing router interference.\n\n```diff\ndiff --git a/django/contrib/contenttypes/management/__init__.py b/django/contrib/contenttypes/management/__init__.py\nindex 0b0b0b0..1111111 100644\n--- a/django/contrib/contenttypes/management/__init__.py\n+++ b/django",
+        "done_reason": "length",
+        "prompt_tokens": 1105,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.416011607,
+        "prefill_tok_per_sec": 2656.175888861678,
+        "decode_duration_sec": 2.081203304,
+        "decode_tok_per_sec": 61.50288141191611,
+        "wall_duration_sec": 2.533613323,
+        "load_duration_sec": 0.004062615
+      }
+    },
+    "3": {
+      "category": "astropy/astropy | astropy__astropy-13236 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The structured-array auto-conversion to `NdarrayMixin` is no longer needed after structured `Column` support was improved. Removing the special case makes structured arrays be added as plain `Column`s, which are fully supported by I/O and display.\n\n**Test report:**\n- **Existing test suite:** Ran `astropy/table/tests/test_table.py` — all **1,118 tests passed**.\n- **Existing test suite:** Ran `astropy/table/tests/test_mixin.py` — all **1,118 tests passed** (combined run reported 1,118 passed).\n- **Manual verification:** Confirmed that adding a structured `np.array",
+        "done_reason": "length",
+        "prompt_tokens": 849,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.371882947,
+        "prefill_tok_per_sec": 2282.976422686034,
+        "decode_duration_sec": 2.037787786,
+        "decode_tok_per_sec": 62.81321385837377,
+        "wall_duration_sec": 2.445931852,
+        "load_duration_sec": 0.007280192
+      }
+    },
+    "30": {
+      "category": "django/django | django__django-11087 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The deletion collector fetched all fields for related objects even though only primary keys and foreign-key targets are needed to build the deletion graph. This caused unnecessary I/O and could fail on corrupt data in unrelated fields. The collector now defers non-referenced fields when no deletion signals are connected, using `only()` on the related querysets.\n\n**Test report:**\n- Existing deletion test suites (`delete_queries`, `delete`, `model_inheritance`, `queries`, `basic`) passed.\n- Verified that `Group.objects.all().delete()` now selects only `id` instead of all fields.\n- Verified that related objects with `ForeignKey(to",
+        "done_reason": "length",
+        "prompt_tokens": 4274,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 1.942395128,
+        "prefill_tok_per_sec": 2200.376194518544,
+        "decode_duration_sec": 2.127255609,
+        "decode_tok_per_sec": 60.17142437347781,
+        "wall_duration_sec": 4.091780226,
+        "load_duration_sec": 0.01057439
+      }
+    },
+    "31": {
+      "category": "django/django | django__django-11095 (15 min - 1 hour)",
+      "ollama": {
+        "text": "## Explanation\n\nThe issue requests a `ModelAdmin.get_inlines()` hook so that the list of inlines can be determined dynamically from the request or the model instance, instead of only overriding `get_inline_instances()` and duplicating its loop.\n\nThe implementation adds `get_inlines(request, obj=None)` to `ModelAdmin`, defaulting to `self.inlines`. `get_inline_instances()` is refactored to iterate over `self.get_inlines(request, obj)` instead of `self.inlines` directly. This preserves existing behavior while allowing subclasses to return different inline classes (or counts) based on context.\n\nDocumentation for the new",
+        "done_reason": "length",
+        "prompt_tokens": 453,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.251208678,
+        "prefill_tok_per_sec": 1803.2816525550122,
+        "decode_duration_sec": 2.046368008,
+        "decode_tok_per_sec": 62.54984416273185,
+        "wall_duration_sec": 2.329426748,
+        "load_duration_sec": 0.004740351
+      }
+    },
+    "32": {
+      "category": "django/django | django__django-11099 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `$` anchor in Python regular expressions matches at the end of the string *or* just before a trailing newline, so `r'^[\\w.@+-]+$'` incorrectly accepts usernames ending with `\\n`. Changing the anchors to `\\A` (absolute start) and `\\Z` (absolute end) fixes this for both `ASCIIUsernameValidator` and `UnicodeUsernameValidator`.\n\n```diff\ndiff --git a/django/contrib/auth/validators.py b/django/contrib/auth/validators.py\nindex 0b0b0b0..1111111 100644\n--- a/django/contrib/auth/",
+        "done_reason": "length",
+        "prompt_tokens": 364,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.158035272,
+        "prefill_tok_per_sec": 2303.283282228286,
+        "decode_duration_sec": 2.088136796,
+        "decode_tok_per_sec": 61.298665990271644,
+        "wall_duration_sec": 2.285829446,
+        "load_duration_sec": 0.004794061
+      }
+    },
+    "33": {
+      "category": "django/django | django__django-11119 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `Engine.render_to_string()` method created a `Context` without passing the engine's `autoescape` setting, so templates were always rendered with autoescaping enabled regardless of the engine configuration.\n\n**Fix:** Pass `autoescape=self.autoescape` when constructing the `Context` in `Engine.render_to_string()`.\n\n```diff\ndiff --git a/django/template/engine.py b/django/template/engine.py\nindex 0a1b2c3d4e5f6..a1b2c3d4e5f6 100644\n--- a/django/template/engine.py\n+++ b/django/template",
+        "done_reason": "length",
+        "prompt_tokens": 299,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.128383598,
+        "prefill_tok_per_sec": 2328.957940561847,
+        "decode_duration_sec": 2.06393089,
+        "decode_tok_per_sec": 62.017580443306414,
+        "wall_duration_sec": 2.230285392,
+        "load_duration_sec": 0.005604498
+      }
+    },
+    "34": {
+      "category": "django/django | django__django-11133 (\u003c15 min fix)",
+      "ollama": {
+        "text": "## Explanation\n\n`HttpResponseBase.make_bytes()` in `django/http/response.py` converts content to bytes. It handled `str` (via `force_bytes`) and `bytes` (pass-through), but not `memoryview`. A `memoryview` fell through to the final `str(content).encode()` branch, producing the string representation `b'\u003cmemory at 0x...\u003e'` instead of the underlying bytes.\n\nThe fix adds an explicit `memoryview` check before the `str` fallback, converting it with `bytes(content)`. This mirrors the existing `memoryview` handling already present in `django.utils.encoding.force",
+        "done_reason": "length",
+        "prompt_tokens": 524,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.193910789,
+        "prefill_tok_per_sec": 2702.273569729016,
+        "decode_duration_sec": 2.129211108,
+        "decode_tok_per_sec": 60.11616204662408,
+        "wall_duration_sec": 2.359698469,
+        "load_duration_sec": 0.00463553
+      }
+    },
+    "35": {
+      "category": "django/django | django__django-11138 (1-4 hours)",
+      "ollama": {
+        "text": "The `__date`, `__time`, `__hour`, etc. lookups on MySQL, SQLite and Oracle were hard-coding `UTC` as the source timezone when converting a stored datetime to the current timezone. For backends that do not support time zones, Django stores datetimes in the database's `TIME_ZONE` (or UTC if unset), so the conversion must start from that timezone, not UTC. When the database timezone equals the current timezone the conversion is a no-op and should be omitted, which also avoids requiring MySQL timezone tables.\n\n* `django/db/backends/base/operations.py`: add `DatabaseOperations.date",
+        "done_reason": "length",
+        "prompt_tokens": 1128,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.417062666,
+        "prefill_tok_per_sec": 2704.629524427391,
+        "decode_duration_sec": 2.091423736,
+        "decode_tok_per_sec": 61.20232729346819,
+        "wall_duration_sec": 2.546099444,
+        "load_duration_sec": 0.005625579
+      }
+    },
+    "36": {
+      "category": "django/django | django__django-11141 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `migrate` command rejected migrations packages that are namespace packages (no `__init__.py`) because it checked for a `__file__` attribute. Since #23406, migration discovery uses `pkgutil.iter_modules()` which relies on `__path__`, available on namespace packages, so the check is obsolete and harmful.\n\n**Fix:** Remove the `__file__` existence check from `MigrationLoader.load_disk()` in `django/db/migrations/loader.py`, allowing namespace-package migrations directories to load.\n\n```diff\ndiff --git a/django/db/migrations/loader.py b/django/db/migrations/loader",
+        "done_reason": "length",
+        "prompt_tokens": 372,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.158135833,
+        "prefill_tok_per_sec": 2352.408008626356,
+        "decode_duration_sec": 2.11643635,
+        "decode_tok_per_sec": 60.4790217291439,
+        "wall_duration_sec": 2.313397445,
+        "load_duration_sec": 0.006461785
+      }
+    },
+    "37": {
+      "category": "django/django | django__django-11149 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The issue is that a user with only the `view` permission for a model can edit an auto-created ManyToMany through-model inline. The inline's `has_add_permission` / `has_change_permission` / `has_delete_permission` checks were based on the parent model's permissions, but the through model has its own permissions. When the through model is auto-created, Django creates permissions for it, and the inline should respect those. The fix is to make `InlineModelAdmin` check permissions against the inline's model (the through model) rather than the parent, and to ensure that when the through model is auto-created, the inline",
+        "done_reason": "length",
+        "prompt_tokens": 550,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.194762676,
+        "prefill_tok_per_sec": 2823.9496976309774,
+        "decode_duration_sec": 2.067816085,
+        "decode_tok_per_sec": 61.901056350473254,
+        "wall_duration_sec": 2.300161002,
+        "load_duration_sec": 0.005274415
+      }
+    },
+    "38": {
+      "category": "django/django | django__django-11163 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `model_to_dict()` helper in `django/forms/models.py` used a truthiness check `if fields and f.name not in fields:` to decide whether to filter fields. An empty list `[]` is falsy, so passing `fields=[]` fell through and returned all fields, contradicting the documented behavior that an explicit field list should restrict the output. Changing the check to `if fields is not None and f.name not in fields:` preserves the default `None` behavior (return all fields) while correctly returning `{}` for an empty list.\n\n```diff\ndiff --git a/django/forms/models.py b/django",
+        "done_reason": "length",
+        "prompt_tokens": 384,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.159561765,
+        "prefill_tok_per_sec": 2406.591579129248,
+        "decode_duration_sec": 2.120652538,
+        "decode_tok_per_sec": 60.35878000113944,
+        "wall_duration_sec": 2.3196053389999998,
+        "load_duration_sec": 0.006733677
+      }
+    },
+    "39": {
+      "category": "django/django | django__django-11179 (\u003c15 min fix)",
+      "ollama": {
+        "text": "Deleting a single model instance with no related objects should reset its primary key to `None`, as happens for querysets. The fast-delete path in `Collector.delete()` returned early without clearing PKs, a regression from the fast-delete optimization. The fix clears PKs for fast-deleted instances (and handles the `field_updates` case) before returning.\n\n```diff\ndiff --git a/django/db/models/deletion.py b/django/db/models/deletion.py\nindex 0b0b0b0..1111111 100644\n--- a/django/db/models/deletion.py\n+++ b/django/db/models",
+        "done_reason": "length",
+        "prompt_tokens": 501,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.192115843,
+        "prefill_tok_per_sec": 2607.80158562977,
+        "decode_duration_sec": 2.084467348,
+        "decode_tok_per_sec": 61.40657474093473,
+        "wall_duration_sec": 2.317109698,
+        "load_duration_sec": 0.006434055
+      }
+    },
+    "4": {
+      "category": "astropy/astropy | astropy__astropy-13398 (1-4 hours)",
+      "ollama": {
+        "text": "The direct ITRS to observed transform was implemented by adding a topocentric ITRS frame and routing ITRS through it, avoiding the SSB-referenced ITRS→ITRS path that lost nearby positions. A new `TopoITRS` frame (subclass of `ITRS` with an `EarthLocation` attribute, defaulting to Earth centre) was created, with transforms to/from `AltAz` and `HADec` that subtract the observer location, apply the appropriate rotation matrix (handling left-handed AltAz/HADec), and add refraction for AltAz. Intermediate transforms `ICRS↔CIRS` and `IC",
+        "done_reason": "length",
+        "prompt_tokens": 4650,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 2.081923803,
+        "prefill_tok_per_sec": 2233.5111368146454,
+        "decode_duration_sec": 2.116464119,
+        "decode_tok_per_sec": 60.47822821606738,
+        "wall_duration_sec": 4.37972142,
+        "load_duration_sec": 0.004572969
+      }
+    },
+    "40": {
+      "category": "django/django | django__django-11206 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The issue is in `django/utils/numberformat.py`. The `format()` function uses `Decimal.normalize()` to strip trailing zeros, which converts very small numbers (e.g. `Decimal('1e-200')`) into exponential notation. When `decimal_pos` is supplied, numbers smaller than the representable precision should round to zero instead of being rendered exponentially.\n\n**Fix:** After normalizing, check if the number is non-zero but its absolute value is smaller than `10 ** -decimal_pos`. If so, return a zero string with the requested number of decimal places (e.g. `'0.00'`).\n\n```diff",
+        "done_reason": "length",
+        "prompt_tokens": 468,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.176286058,
+        "prefill_tok_per_sec": 2654.7760231838643,
+        "decode_duration_sec": 2.127430317,
+        "decode_tok_per_sec": 60.16648299931133,
+        "wall_duration_sec": 2.340930762,
+        "load_duration_sec": 0.005422466
+      }
+    },
+    "41": {
+      "category": "django/django | django__django-11211 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `GenericForeignKey` descriptor was not implementing `get_prefetch_querysets` / `get_prefetch_queryset`, so `prefetch_related()` on a GFK fell back to the default `ForeignObjectRel` handling and returned `None` for UUID (and other non-integer) primary keys. The fix adds a proper prefetch implementation to `GenericForeignKey` that groups objects by content type, fetches the related objects in bulk using the correct field type for each target model, and assigns them via the descriptor cache.\n\n```diff\ndiff --git a/django/contrib/contenttypes/fields.py b/d",
+        "done_reason": "length",
+        "prompt_tokens": 456,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.175020057,
+        "prefill_tok_per_sec": 2605.415675301717,
+        "decode_duration_sec": 2.081913587,
+        "decode_tok_per_sec": 61.48189857603346,
+        "wall_duration_sec": 2.294547526,
+        "load_duration_sec": 0.004900642
+      }
+    },
+    "42": {
+      "category": "django/django | django__django-11239 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `dbshell` command for PostgreSQL only passed `sslmode` and `sslrootcert` to `psql`, ignoring `sslcert` and `sslkey` (and other `ssl*` options) that Django itself supports via `OPTIONS`. This prevented mutual-TLS connections from working via `dbshell`.\n\nFixed by generalizing the PostgreSQL `dbshell` handling to forward all `ssl*` options from `OPTIONS` as corresponding `psql` variables (`sslcert`, `sslkey`, `sslpassword`, `sslcompression`, `sslcertmode`, `sslnegotiation`, `ss",
+        "done_reason": "length",
+        "prompt_tokens": 465,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.176144196,
+        "prefill_tok_per_sec": 2639.8826107219566,
+        "decode_duration_sec": 2.104602782,
+        "decode_tok_per_sec": 60.819077640086476,
+        "wall_duration_sec": 2.331317691,
+        "load_duration_sec": 0.017767172
+      }
+    },
+    "43": {
+      "category": "django/django | django__django-11265 (15 min - 1 hour)",
+      "ollama": {
+        "text": "**Explanation**\n\n`Query.split_exclude()` rewrites an `exclude()` that traverses a multi-valued relation into a `NOT IN (subquery)` to avoid incorrect row duplication. It created the subquery with `Query(self.model)` and only copied `filtered_expressions`, losing the `FilteredRelation` annotation (`annotations` / `alias_map` / `filtered_relation` state). The subquery therefore resolved `book_alice` as a plain field and dropped the `FilteredRelation` condition, producing wrong SQL/results.\n\nThe fix propagates the outer query's filtered-relation state to the subquery: copy `annotations`, `alias",
+        "done_reason": "length",
+        "prompt_tokens": 2388,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.959721669,
+        "prefill_tok_per_sec": 2488.221405366643,
+        "decode_duration_sec": 2.14746213,
+        "decode_tok_per_sec": 59.605242025851226,
+        "wall_duration_sec": 3.124135745,
+        "load_duration_sec": 0.004947753
+      }
+    },
+    "44": {
+      "category": "django/django | django__django-11276 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `django.utils.html.escape()` implementation duplicated the standard library `html.escape()` (available since Python 3.2) using a slower `str.translate()` table. Replacing it with the stdlib function improves performance and removes duplication. The only behavioral difference is that `'` is escaped as `\u0026#x27;` instead of `\u0026#39;`, which is functionally equivalent HTML.\n\n```diff\ndiff --git a/django/utils/html.py b/django/utils/html.py\nindex 0b0b0b0..1111111 100644\n--- a/django/utils/html.py\n+++ b/django/utils/html",
+        "done_reason": "length",
+        "prompt_tokens": 448,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.240565298,
+        "prefill_tok_per_sec": 1862.2802362791329,
+        "decode_duration_sec": 2.09355128,
+        "decode_tok_per_sec": 61.140131231941936,
+        "wall_duration_sec": 2.371697088,
+        "load_duration_sec": 0.004597419
+      }
+    },
+    "45": {
+      "category": "django/django | django__django-11292 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `--skip-checks` option was already available internally via `skip_checks` but not exposed on the command line. This change adds the flag to `BaseCommand` so all management commands can skip system checks when invoked from the CLI.\n\n**Test report:**\n- **Existing test suite:** Ran `admin_scripts.tests.ManageRunTest` (includes `test_skip_checks` and `test_skip_checks_with_invalid_command`) — all 4 tests passed.\n- **New behavior verification:** Confirmed that `call_command` with `skip_checks=True` still works, and that the CLI flag `--skip-checks` is now accepted by commands",
+        "done_reason": "length",
+        "prompt_tokens": 271,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.113488041,
+        "prefill_tok_per_sec": 2387.9168026171146,
+        "decode_duration_sec": 2.060387666,
+        "decode_tok_per_sec": 62.12423133385229,
+        "wall_duration_sec": 2.20929749,
+        "load_duration_sec": 0.004426988
+      }
+    },
+    "46": {
+      "category": "django/django | django__django-11299 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The issue is that `CheckConstraint` expressions built from `Q` objects containing `OR` (and nested `AND`) were compiled with fully-qualified column references (`\"new__app_testconstraint\".\"field_1\"`) instead of unqualified ones. When SQLite (and Oracle) rebuild a table for an `AddConstraint` migration, the temporary table name is used in the qualified reference, which becomes invalid after the `RENAME`. The root cause is in `django/db/models/expressions.py`: `Col` always renders `table.column`, while `SimpleCol` renders only the column. `CheckConstraint` compilation should use",
+        "done_reason": "length",
+        "prompt_tokens": 995,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.362227199,
+        "prefill_tok_per_sec": 2746.8947741828742,
+        "decode_duration_sec": 2.109650257,
+        "decode_tok_per_sec": 60.67356405417677,
+        "wall_duration_sec": 2.5091800060000002,
+        "load_duration_sec": 0.004763651
+      }
+    },
+    "47": {
+      "category": "django/django | django__django-11333 (15 min - 1 hour)",
+      "ollama": {
+        "text": "## Explanation\n\n`get_resolver()` was memoized with `lru_cache` on its `urlconf` argument. Before the first request, `get_urlconf()` returns `None` (because `set_urlconf()` hasn't been called yet), so `reverse()` and other callers populated a `URLResolver` for `None`. After `BaseHandler.get_response()` called `set_urlconf(settings.ROOT_URLCONF)`, subsequent calls used the real module name, creating a second, distinct `URLResolver` and re-running the expensive `_populate()`.\n\nThe fix makes `get_resolver()` resolve `None` to `settings",
+        "done_reason": "length",
+        "prompt_tokens": 567,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.226913021,
+        "prefill_tok_per_sec": 2498.754798209663,
+        "decode_duration_sec": 2.062847278,
+        "decode_tok_per_sec": 62.05015822795196,
+        "wall_duration_sec": 2.328887694,
+        "load_duration_sec": 0.006732598
+      }
+    },
+    "48": {
+      "category": "django/django | django__django-11400 (1-4 hours)",
+      "ollama": {
+        "text": "The `RelatedFieldListFilter` and `RelatedOnlyFieldListFilter` did not respect ordering defined on the related model. `RelatedFieldListFilter` initialized `ordering` to an empty tuple and only used the related `ModelAdmin`'s `ordering`, ignoring `Model._meta.ordering`. `RelatedOnlyFieldListFilter` called `field.get_choices()` without passing any ordering at all.\n\nFix `RelatedFieldListFilter` to fall back to the related model's `_meta.ordering` when the related `ModelAdmin` does not define `ordering`, and fix `RelatedOnlyFieldListFilter` to pass the related `Model",
+        "done_reason": "length",
+        "prompt_tokens": 622,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.231213658,
+        "prefill_tok_per_sec": 2690.152499555195,
+        "decode_duration_sec": 2.100924294,
+        "decode_tok_per_sec": 60.92556517412522,
+        "wall_duration_sec": 2.360849378,
+        "load_duration_sec": 0.01757789
+      }
+    },
+    "49": {
+      "category": "django/django | django__django-11433 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The issue is that when a form field is not present in the submitted data, Django's `ModelForm` falls back to the model field's default value during `_post_clean()`, overwriting any value set in `cleaned_data` by a custom `clean()` method. This prevents derived fields from being set via `cleaned_data`.\n\nThe fix is to only apply the model default when the field is not already present in `cleaned_data`. This preserves the ability to set values in `clean()` while still providing defaults for fields that were not explicitly set.\n\n```diff\ndiff --git a/django/forms/models.py b/d",
+        "done_reason": "length",
+        "prompt_tokens": 329,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.131694267,
+        "prefill_tok_per_sec": 2498.2104953741077,
+        "decode_duration_sec": 2.078022739,
+        "decode_tok_per_sec": 61.59701604689707,
+        "wall_duration_sec": 2.247984063,
+        "load_duration_sec": 0.00467023
+      }
+    },
+    "5": {
+      "category": "astropy/astropy | astropy__astropy-13453 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The HTML writer bypassed the normal `formats` handling used by other ASCII writers. `HTMLData` built its output directly from `col.info.iter_str_vals()` without first applying `self.data.formats` to the columns, so user-supplied format strings/callables were ignored. Fix by applying the requested formats to each column (handling both string formats and callable formatters) before generating the HTML rows, mirroring the behaviour of other writers.\n\n```diff\ndiff --git a/astropy/io/ascii/html.py b/astropy/io/ascii/html.py\nindex 0b0e0b0..1234567",
+        "done_reason": "length",
+        "prompt_tokens": 4455,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 1.766533601,
+        "prefill_tok_per_sec": 2521.888062292227,
+        "decode_duration_sec": 2.137025775,
+        "decode_tok_per_sec": 59.896329514322304,
+        "wall_duration_sec": 3.932603954,
+        "load_duration_sec": 0.008739514
+      }
+    },
+    "50": {
+      "category": "django/django | django__django-11451 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `ModelBackend.authenticate()` method was performing a database query and running the password hasher even when `username` or `password` was `None`, which typically happens when credentials are provided for a different authentication backend. This wasted resources and created a query for a non-nullable field. The fix adds an early return when either credential is `None`, avoiding the unnecessary database lookup and password hashing.\n\n```diff\ndiff --git a/django/contrib/auth/backends.py b/django/contrib/auth/backends.py\nindex 0b0b0b0..1a2b3c4 100644\n--- a",
+        "done_reason": "length",
+        "prompt_tokens": 640,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.244148439,
+        "prefill_tok_per_sec": 2621.356100499172,
+        "decode_duration_sec": 2.097281504,
+        "decode_tok_per_sec": 61.031387420274505,
+        "wall_duration_sec": 2.392205417,
+        "load_duration_sec": 0.01870688
+      }
+    },
+    "6": {
+      "category": "astropy/astropy | astropy__astropy-13579 (1-4 hours)",
+      "ollama": {
+        "text": "The `SlicedLowLevelWCS.world_to_pixel_values` method was incorrectly assuming the sliced axis had a world coordinate of `1` when reconstructing the full world coordinate vector for the underlying WCS. For a non-trivial `PC` matrix coupling the sliced and remaining axes, this wrong value propagates through the inverse transform and corrupts the remaining pixel coordinates. The fix computes the correct world coordinate for the fixed pixel by calling `pixel_to_world_values` on the underlying WCS with the slice value inserted, and uses that value instead of the hard-coded `1`.\n\n```diff\ndiff --git a/astropy/wcs/w",
+        "done_reason": "length",
+        "prompt_tokens": 1868,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.697190335,
+        "prefill_tok_per_sec": 2679.3257253057013,
+        "decode_duration_sec": 2.050976441,
+        "decode_tok_per_sec": 62.409298050050104,
+        "wall_duration_sec": 2.779732107,
+        "load_duration_sec": 0.004146115
+      }
+    },
+    "7": {
+      "category": "astropy/astropy | astropy__astropy-13977 (15 min - 1 hour)",
+      "ollama": {
+        "text": "`Quantity.__array_ufunc__` treated any object with a `unit` attribute as a quantity and attempted conversion, raising `ValueError` for duck-typed arrays instead of returning `NotImplemented` to allow reflected operations. The fix validates inputs first, returning `NotImplemented` for unrecognized types (except `Quantity`, `ndarray`, and `Column`), while preserving the existing conversion logic for recognized inputs.\n\n```diff\ndiff --git a/astropy/units/quantity.py b/astropy/units/quantity.py\nindex 0b0b0b0..1a2b3c4",
+        "raw_response": "`Quantity.__array_ufunc__` treated any object with a `unit` attribute as a quantity and attempted conversion, raising `ValueError` for duck-typed arrays instead of returning `NotImplemented` to allow reflected operations. The fix validates inputs first, returning `NotImplemented` for unrecognized types (except `Quantity`, `ndarray`, and `Column`), while preserving the existing conversion logic for recognized inputs.\n\n```diff\ndiff --git a/astropy/units/quantity.py b/astropy/units/quantity.py\nindex 0b0b0b0..1a2b3c4 ",
+        "done_reason": "length",
+        "prompt_tokens": 1342,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.489541462,
+        "prefill_tok_per_sec": 2741.340834578788,
+        "decode_duration_sec": 2.075605572,
+        "decode_tok_per_sec": 61.66874946122952,
+        "wall_duration_sec": 2.604366919,
+        "load_duration_sec": 0.004101265
+      }
+    },
+    "8": {
+      "category": "astropy/astropy | astropy__astropy-14096 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `SkyCoord.__getattr__` fallback is invoked whenever a property raises `AttributeError` internally, masking the real missing attribute. Fixing this requires distinguishing a genuine missing attribute from an error raised inside a descriptor/property.\n\n**Explanation:** `SkyCoord.__getattr__` is only called when normal lookup fails. If a property getter raises `AttributeError`, Python treats the property as missing and calls `__getattr__` again, losing the original traceback. The fix checks whether the requested name exists as a class attribute (e.g. a property) before falling back to frame/component lookup; if it does, the",
+        "done_reason": "length",
+        "prompt_tokens": 665,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.243367099,
+        "prefill_tok_per_sec": 2732.497542734813,
+        "decode_duration_sec": 2.107269764,
+        "decode_tok_per_sec": 60.74210439817234,
+        "wall_duration_sec": 2.39002845,
+        "load_duration_sec": 0.006235723
+      }
+    },
+    "9": {
+      "category": "astropy/astropy | astropy__astropy-14182 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `ascii.rst` writer did not accept `header_rows`, unlike other ASCII writers. The RST writer builds its header from the column names and units directly, so the generic `header_rows` handling in `BaseWriter` was bypassed. Adding support required teaching `RST` to accept `header_rows`, to render each requested row (name, unit, format, description, etc.) using the same logic as the fixed-width writer, and to size the separator lines from the widest cell in each column.\n\n```diff\ndiff --git a/astropy/io/ascii/rst.py b/astropy/io/ascii/r",
+        "done_reason": "length",
+        "prompt_tokens": 720,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 0.261446044,
+        "prefill_tok_per_sec": 2753.9143028685494,
+        "decode_duration_sec": 2.062673003,
+        "decode_tok_per_sec": 62.05540083853999,
+        "wall_duration_sec": 2.36191794,
+        "load_duration_sec": 0.00475203
+      }
+    }
+  }
+}

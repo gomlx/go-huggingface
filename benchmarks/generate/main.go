@@ -1045,6 +1045,7 @@ func detectOllamaChatTemplate(show *ollamaclient.ShowResponse) (tmpl chatTemplat
 	switch {
 	case strings.Contains(renderer, "glimmer") || strings.Contains(arch, "glimmer"):
 		tmpl = chatTemplate{
+			bosPrefix:    "<|begin_of_text|>",
 			systemPrefix: "<|start|>system<|message|>",
 			systemSuffix: "<|eot|>",
 			userPrefix:   "<|start|>user<|message|>",
