@@ -388,6 +388,8 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 		if normDType != dtypes.InvalidDType && normDType != modelDType {
 			tm.WithNormDType(normDType)
 		}
+	} else if m.dtypeOverride != dtypes.InvalidDType && m.dtypeOverride.IsFloat() {
+		tm.WithDType(m.dtypeOverride)
 	} else {
 		torchDtype := m.Config.TorchDtype
 		if torchDtype == "" {
@@ -405,6 +407,9 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 
 	if m.KVCache != nil {
 		tm.KVCache = m.KVCache
+	}
+	if m.kvCacheDType != dtypes.InvalidDType {
+		tm.WithKVCacheDType(m.kvCacheDType)
 	}
 	if m.Config.SlidingWindow > 0 && int(mltransformer.LocalLayer) < len(tm.KVCache.MaxSeqLenPerLayerType) {
 		localCap := m.Config.SlidingWindow + m.draftBlockSize

@@ -55,6 +55,8 @@ var (
 	flagDonateStore   = flag.Bool("donate_store", true, "Donate model weights to shared backend constants for pre-packing without duplicating memory.")
 	flagMMap          = flag.Bool("mmap", false, "Use memory-mapped file I/O (mmap) when loading safetensors weights. Disabling mmap avoids counting the file size toward MaxRSS.")
 	flagForceF32      = flag.Bool("force_f32", false, "Force Float32 weights and computation instead of native Float16/BFloat16.")
+	flagDType         = flag.String("dtype", "", "Optional computation/activation dtype override for GoMLX models (\"\", \"f32\", \"f16\", \"bf16\"). Useful for testing half-precision activations on quantized GGUF models.")
+	flagKVDType       = flag.String("kv_dtype", "", "Optional KV cache dtype override for GoMLX models (\"\", \"f32\", \"f16\", \"bf16\"). Useful for half-precision KV cache with Float32 activations on quantized GGUF models.")
 	flagCPUProf       = flag.String("cpuprof", "", "If set, writes a CPU profile of the generation loop to this file.")
 	flagQuiet         = flag.Bool("quiet", false, "Only print the final summary averages, suppressing item-by-item output.")
 	flagSave          = flag.String("save", "", "If set, writes generated sentences, timings, speeds, and flags to this JSON file indexed by example number.")
@@ -209,6 +211,22 @@ func resolveDraftBlockSize(cliOverride, teacherBlock, modelDefault int) int {
 	return modelDefault
 }
 
+// parseOptionalFloatDType parses a CLI float dtype flag value ("", "f32"/"float32", "f16"/"float16", "bf16"/"bfloat16").
+func parseOptionalFloatDType(s string) (dtypes.DType, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "auto":
+		return dtypes.InvalidDType, nil
+	case "f32", "fp32", "float32":
+		return dtypes.Float32, nil
+	case "f16", "fp16", "float16":
+		return dtypes.Float16, nil
+	case "bf16", "bfloat16":
+		return dtypes.BFloat16, nil
+	default:
+		return dtypes.InvalidDType, fmt.Errorf("unsupported float dtype %q (expected f32, f16, or bf16)", s)
+	}
+}
+
 func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock int) (*generatorRunner, error) {
 	backend, err := compute.New()
 	if err != nil {
@@ -241,7 +259,23 @@ func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock i
 		backend.Finalize()
 		return nil, fmt.Errorf("failed to load model config: %w", err)
 	}
+	overrideDType, err := parseOptionalFloatDType(*flagDType)
+	if err != nil {
+		backend.Finalize()
+		return nil, fmt.Errorf("invalid -dtype: %w", err)
+	}
+	overrideKVDType, err := parseOptionalFloatDType(*flagKVDType)
+	if err != nil {
+		backend.Finalize()
+		return nil, fmt.Errorf("invalid -kv_dtype: %w", err)
+	}
 	hfModel.WithCausalMask(true).WithMMap(*flagMMap).WithForceFloat32(*flagForceF32).WithOnlyLastTokenLogits(true)
+	if overrideDType != dtypes.InvalidDType {
+		hfModel.WithDType(overrideDType)
+	}
+	if overrideKVDType != dtypes.InvalidDType {
+		hfModel.WithKVCacheDType(overrideKVDType)
+	}
 	fmt.Printf("done (%s)\n", humanize.Duration(time.Since(start)))
 
 	descLines := strings.Split(hfModel.Description(), "\n")
@@ -332,6 +366,16 @@ func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock i
 	kvCacheConfig := hfModel.KVCacheConfig()
 	tm := hfModel.CreateGoMLXModel(store.RootScope())
 	tm.PopulateKVCacheConfigs()
+	fmt.Printf("- Compute dtype: %s (norm: %s, KV cache: %s)\n",
+		tm.DType,
+		func() dtypes.DType {
+			if tm.NormDType != dtypes.InvalidDType {
+				return tm.NormDType
+			}
+			return tm.DType
+		}(),
+		kvCacheConfig.EffectiveDType(tm.DType),
+	)
 
 	stopTokens := make(map[int]bool)
 	if eosTokenID, err := tokenizer.SpecialTokenID(tapi.TokEndOfSentence); err == nil {

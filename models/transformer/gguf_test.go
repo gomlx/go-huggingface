@@ -916,3 +916,40 @@ func TestGGUFQwen35RealParity(t *testing.T) {
 	assert.Greater(t, cosSim, 0.95, "expected high cosine similarity between Safetensors and GGUF Q4_0 logits")
 	assert.Equal(t, bestST, bestGGUF, "expected matching top-1 next token")
 }
+
+func TestGGUFHalfPrecisionOverrides(t *testing.T) {
+	repoDir := t.TempDir()
+	writeSyntheticHalfBertGGUF(t, filepath.Join(repoDir, "tiny-bert-f16.gguf"), gguf.TensorTypeF16, gguf.TensorTypeF32)
+	repo := hub.NewLocal(repoDir)
+
+	backend := testutil.BuildTestBackend()
+
+	// 1. WithDType(BFloat16) converts weights and norms to BFloat16 so fused RMSNorm/LayerNorm fires.
+	mBF16, err := transformer.LoadModel(repo)
+	require.NoError(t, err)
+	mBF16.WithDType(dtypes.BFloat16).WithKVCacheDType(dtypes.Float16)
+	assert.Equal(t, dtypes.BFloat16, mBF16.DTypeOverride())
+	assert.Equal(t, dtypes.Float16, mBF16.KVCacheDType())
+	assert.Equal(t, dtypes.Float16, mBF16.KVCacheConfig().EffectiveDType(dtypes.Float32))
+
+	store := model.NewStore()
+	defer store.Finalize()
+	gm := mBF16.CreateGoMLXModel(store.RootScope())
+	assert.Equal(t, dtypes.BFloat16, gm.DType)
+	assert.Equal(t, dtypes.InvalidDType, gm.NormDType)
+	assert.Equal(t, dtypes.Float16, gm.KVCache.EffectiveDType(gm.DType))
+
+	require.NoError(t, mBF16.LoadStore(backend, store))
+	assert.Equal(t, dtypes.BFloat16, store.GetVariable("/token_embed/embeddings").Shape().DType)
+	assert.Equal(t, dtypes.BFloat16, store.GetVariable("/layer_0/attn/MultiHeadAttention/query/dense/weights").Shape().DType)
+	assert.Equal(t, dtypes.BFloat16, store.GetVariable("/embed_norm/layer_normalization/gain").Shape().DType)
+
+	// 2. WithForceFloat32(true) takes precedence over WithDType.
+	mForce, err := transformer.LoadModel(repo)
+	require.NoError(t, err)
+	mForce.WithDType(dtypes.BFloat16).WithForceFloat32(true)
+	storeForce := model.NewStore()
+	defer storeForce.Finalize()
+	gmForce := mForce.CreateGoMLXModel(storeForce.RootScope())
+	assert.Equal(t, dtypes.Float32, gmForce.DType)
+}

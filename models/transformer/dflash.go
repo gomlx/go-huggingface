@@ -73,6 +73,8 @@ type DFlashModel struct {
 
 	scopeName       string
 	forceFloat32    bool
+	dtypeOverride   dtypes.DType
+	kvCacheDType    dtypes.DType
 	useMMap         bool
 	ropeInterleaved bool
 
@@ -148,6 +150,8 @@ func (m *Model) LoadDFlash(draftRepo *hub.Repo, draftGGUFFile ...string) (*DFlas
 		return nil, err
 	}
 	dm.forceFloat32 = m.forceFloat32
+	dm.dtypeOverride = m.dtypeOverride
+	dm.kvCacheDType = m.kvCacheDType
 	dm.useMMap = m.UseMMap()
 	if dm.Config.VocabSize == 0 {
 		dm.Config.VocabSize = m.Config.VocabSize
@@ -234,6 +238,20 @@ func LoadDFlashModel(repo *hub.Repo, explicitGGUFFile ...string) (*DFlashModel, 
 // WithForceFloat32 forces draft weights and computation to Float32.
 func (dm *DFlashModel) WithForceFloat32(force bool) *DFlashModel {
 	dm.forceFloat32 = force
+	return dm
+}
+
+// WithDType overrides the draft model computation / activation dtype (e.g., dtypes.BFloat16
+// or dtypes.Float16 for quantized GGUF drafters while preserving Float32 RMSNorm weights).
+func (dm *DFlashModel) WithDType(dtype dtypes.DType) *DFlashModel {
+	dm.dtypeOverride = dtype
+	return dm
+}
+
+// WithKVCacheDType overrides the tensor dtype used for the draft model's attention KV cache
+// buffers (e.g., dtypes.Float16 or dtypes.BFloat16).
+func (dm *DFlashModel) WithKVCacheDType(dtype dtypes.DType) *DFlashModel {
+	dm.kvCacheDType = dtype
 	return dm
 }
 
@@ -399,6 +417,11 @@ func (dm *DFlashModel) DTypes() (modelDType, normDType dtypes.DType) {
 		return dtypes.Float32, dtypes.Float32
 	}
 	if dm.isGGUF {
+		if dm.dtypeOverride != dtypes.InvalidDType && dm.dtypeOverride.IsFloat() {
+			// Match normDType to modelDType so backends can execute fused RMSNorm / sandwich-norm
+			// kernels (internal RMS reduction still accumulates in Float32).
+			return dm.dtypeOverride, dm.dtypeOverride
+		}
 		if dm.parsedGGUF != nil {
 			for _, info := range dm.parsedGGUF.TensorInfos {
 				if _, quantOK := info.Type.ToGGMLQuantType(); quantOK {
@@ -407,6 +430,9 @@ func (dm *DFlashModel) DTypes() (modelDType, normDType dtypes.DType) {
 			}
 		}
 		return dtypes.Float32, dtypes.Float32
+	}
+	if dm.dtypeOverride != dtypes.InvalidDType && dm.dtypeOverride.IsFloat() {
+		return dm.dtypeOverride, dm.dtypeOverride
 	}
 	dtStr := dm.Config.TorchDtype
 	if dtStr == "" {
@@ -479,11 +505,19 @@ func (dm *DFlashModel) loadStoreGGUF(backend compute.Backend, store *model.Store
 			return errors.WithMessagef(err, "failed loading DFlash GGUF tensor %q", info.Name)
 		}
 		isNorm := varName == "scale"
-		needF32 := targetModelDType == dtypes.Float32 ||
-			hostTensor.DType() == dtypes.Float64 ||
-			(isNorm && targetNormDType == dtypes.Float32)
+		desiredDType := targetModelDType
+		if isNorm {
+			desiredDType = targetNormDType
+		}
 		tensorToLoad := hostTensor
-		if needF32 {
+		if tensorToLoad.DType().IsFloat() && desiredDType.IsFloat() && tensorToLoad.DType() != desiredDType {
+			converted, err := convertHostFloatTensor(tensorToLoad, desiredDType)
+			if err != nil {
+				tensorToLoad.FinalizeAll()
+				return errors.WithMessagef(err, "failed converting DFlash GGUF tensor %q to %s", info.Name, desiredDType)
+			}
+			tensorToLoad = converted
+		} else if tensorToLoad.DType() == dtypes.Float64 {
 			converted, err := ensureFloat32HostTensor(tensorToLoad)
 			if err != nil {
 				tensorToLoad.FinalizeAll()
@@ -615,6 +649,9 @@ func (dm *DFlashModel) CreateGoMLXModel(targetModel *Model, store *model.Store) 
 		WithTargetLayerIDs(dc.TargetLayerIDs).
 		WithConv(dc.ConvKernelSize, dc.ConvGroupSize).
 		WithCandidateSelector(dc.SelectorRank, dc.SelectorTopK)
+	if dm.kvCacheDType != dtypes.InvalidDType {
+		m.WithKVCacheDType(dm.kvCacheDType)
+	}
 
 	if targetModel != nil {
 		// DFlash / DFlash2 drafts share the target's raw embedding lookup and raw LM head

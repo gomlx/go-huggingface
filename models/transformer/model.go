@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support/humanize"
 	"github.com/gomlx/compute/support/xslices"
@@ -50,6 +51,8 @@ type Model struct {
 	parsedGGUF          *gguf.File
 	approximateGelu     *bool
 	forceFloat32        bool
+	dtypeOverride       dtypes.DType
+	kvCacheDType        dtypes.DType
 	onlyLastTokenLogits bool
 	draftBlockSize      int
 
@@ -68,6 +71,37 @@ func (m *Model) WithForceFloat32(force bool) *Model {
 // ForceFloat32 returns whether weights and computation are forced to Float32.
 func (m *Model) ForceFloat32() bool {
 	return m.forceFloat32
+}
+
+// WithDType overrides the primary model computation / activation dtype (e.g., dtypes.BFloat16
+// or dtypes.Float16 for quantized GGUF checkpoints while keeping Float32 normalization parameters).
+// Passing dtypes.InvalidDType restores automatic dtype detection.
+// Note: WithForceFloat32(true) takes precedence over WithDType.
+func (m *Model) WithDType(dtype dtypes.DType) *Model {
+	m.dtypeOverride = dtype
+	return m
+}
+
+// DTypeOverride returns the explicitly configured computation dtype override (InvalidDType if automatic).
+func (m *Model) DTypeOverride() dtypes.DType {
+	return m.dtypeOverride
+}
+
+// WithKVCacheDType overrides the tensor dtype used for attention KV cache buffers
+// (e.g., dtypes.Float16 or dtypes.BFloat16 to halve KV cache VRAM and memory bandwidth while
+// keeping Float32 activations on quantized GGUF models). Passing dtypes.InvalidDType restores
+// the default behavior of matching the model's activation dtype.
+func (m *Model) WithKVCacheDType(dtype dtypes.DType) *Model {
+	m.kvCacheDType = dtype
+	if m.KVCache != nil {
+		m.KVCache.WithDType(dtype)
+	}
+	return m
+}
+
+// KVCacheDType returns the configured KV cache dtype override (InvalidDType if matching model dtype).
+func (m *Model) KVCacheDType() dtypes.DType {
+	return m.kvCacheDType
 }
 
 // WithOnlyLastTokenLogits configures Forward to slice the final hidden states to only the last
@@ -858,6 +892,9 @@ func (m *Model) GetTaskPrompt(taskCode string) string {
 func (m *Model) KVCacheConfig() *mltransformer.KVCache {
 	if m.KVCache == nil {
 		m.KVCache = defaultKVCache()
+	}
+	if m.kvCacheDType != dtypes.InvalidDType {
+		m.KVCache.WithDType(m.kvCacheDType)
 	}
 	return m.KVCache
 }
