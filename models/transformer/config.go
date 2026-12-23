@@ -17,11 +17,17 @@ type Config struct {
 	NumKVSharedLayers int      `json:"num_kv_shared_layers"`
 	UseDoubleWideMLP  bool     `json:"use_double_wide_mlp"`
 	RMSNormEps            float64  `json:"rms_norm_eps"`
+	PostNormEps           float64  `json:"post_norm_eps"`
 	LayerNormEps          float64  `json:"layer_norm_eps"`
 	AttentionLogitCap     float64  `json:"attention_logit_cap"`
 	AttnLogitSoftcapping  float64  `json:"attn_logit_softcapping"`
 	FinalLogitSoftcapping float64  `json:"final_logit_softcapping"`
 	QueryPreAttnScalar    float64  `json:"query_pre_attn_scalar"`
+	QKScaleFactor         float64  `json:"qk_scale_factor"`
+	OutputMultiplier      float64  `json:"output_multiplier"`
+	LayerRoPETheta        []float64 `json:"layer_rope_theta"`
+
+	QuantizationConfig *QuantizationConfig `json:"quantization_config"`
 
 	HiddenSizePerLayerInput int      `json:"hidden_size_per_layer_input"`
 	VocabSizePerLayerInput  int      `json:"vocab_size_per_layer_input"`
@@ -74,6 +80,21 @@ type RoPEParams struct {
 	RopeTheta           float64 `json:"rope_theta"`
 	RopeType            string  `json:"rope_type"`
 	PartialRotaryFactor float64 `json:"partial_rotary_factor"`
+}
+
+// QuantizationConfig captures HuggingFace quantization_config metadata (e.g. NVIDIA ModelOpt NVFP4).
+type QuantizationConfig struct {
+	QuantMethod     string                        `json:"quant_method"`
+	QuantAlgo       string                        `json:"quant_algo"`
+	GroupSize       int                           `json:"group_size"`
+	ExcludeModules  []string                      `json:"exclude_modules"`
+	QuantizedLayers map[string]QuantizedLayerSpec `json:"quantized_layers"`
+}
+
+// QuantizedLayerSpec describes a per-layer quantization entry inside ModelOpt MIXED_PRECISION configs.
+type QuantizedLayerSpec struct {
+	QuantAlgo string `json:"quant_algo"`
+	GroupSize int    `json:"group_size"`
 }
 
 func (c *Config) unmarshalSection(data []byte) error {

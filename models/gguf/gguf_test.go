@@ -367,10 +367,16 @@ func TestSelectGGUFFile(t *testing.T) {
 		"model.Q5_K_M.gguf",
 	}))
 
-	// Exclude mmproj unless nothing else exists.
+	// Exclude mmproj and dflash drafter files unless nothing else exists.
 	assert.Equal(t, "model-custom.gguf", SelectGGUFFile([]string{
 		"mmproj-Q4_K_M.gguf",
+		"dflash-model-Q4_K_M.gguf",
 		"model-custom.gguf",
+	}))
+	assert.Equal(t, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", SelectGGUFFile([]string{
+		"dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+		"mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+		"Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
 	}))
 	assert.Equal(t, "", SelectGGUFFile(nil))
 }

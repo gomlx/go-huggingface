@@ -171,3 +171,44 @@ func TestNewFromGGUF_Qwen35PreTokenizer(t *testing.T) {
 	assert.Equal(t, []int{11, 7, 8, 1, 2, 3, 12}, ids)
 	assert.Equal(t, "<|im_start|>ab 123<|im_end|>", tok.Decode(ids))
 }
+
+func TestNewFromGGUF_Inkling2PreTokenizer(t *testing.T) {
+	// Muse Glimmer (inkling2) groups digits in chunks of up to 3 (\p{N}{1,3}) and supports BOS insertion.
+	addBos := true
+	params := GGUFTokenizerParams{
+		Model: "gpt2",
+		Pre:   "inkling2",
+		Tokens: []string{
+			"1", "2", "3", "4", "12", "123",
+			"a", "b", "ab", "Ġ", "Ġa", "Ġab",
+			"<|begin_of_text|>", "<|eot|>",
+		},
+		TokenTypes: []int32{
+			1, 1, 1, 1, 1, 1,
+			1, 1, 1, 1, 1, 1,
+			3, 3,
+		},
+		Merges: []string{
+			"1 2",
+			"12 3",
+			"a b",
+			"Ġ a",
+			"Ġa b",
+		},
+		BosTokenID:     12,
+		EosTokenID:     13,
+		AddBosToken:    &addBos,
+		UnknownTokenID: -1,
+		SepTokenID:     -1,
+		PadTokenID:     -1,
+		ClsTokenID:     -1,
+		MaskTokenID:    -1,
+	}
+
+	tok, err := NewFromGGUF(nil, params)
+	require.NoError(t, err)
+
+	// "1234" splits as "123" (5) + "4" (3); BOS (12) is prepended.
+	ids := tok.Encode("ab 1234<|eot|>")
+	assert.Equal(t, []int{12, 8, 9, 5, 3, 13}, ids)
+}

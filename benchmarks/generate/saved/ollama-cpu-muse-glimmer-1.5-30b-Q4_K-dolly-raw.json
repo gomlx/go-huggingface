@@ -1,0 +1,201 @@
+{
+  "created_at": "2026-12-23T15:23:13+01:00",
+  "flags": {
+    "n": 11,
+    "ex": 1,
+    "warmup": 1,
+    "dataset": "dolly",
+    "draft_block": 5,
+    "ollama": "muse-glimmer-1.5:30b",
+    "ollama_host": "http://localhost:11434",
+    "ollama_version": "0.40.25",
+    "ollama_runner": "llamacpp",
+    "ollama_raw": true,
+    "prompt_tokens": 1024,
+    "gen_tokens": 128,
+    "system_prompt": "You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: 2026-12-23.\n\nReasoning strength: 512.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".",
+    "donate_store": true,
+    "mmap": false,
+    "force_f32": false
+  },
+  "summary": {
+    "examples_count": 11,
+    "warm_examples": 10,
+    "ollama": {
+      "prompt_tokens": 2906,
+      "gen_tokens": 787,
+      "prefill_duration_sec": 39.325372,
+      "prefill_tok_per_sec": 73.89631304695604,
+      "decode_duration_sec": 100.258407,
+      "decode_tok_per_sec": 7.8497157849316315,
+      "wall_duration_sec": 139.647358521
+    }
+  },
+  "examples": {
+    "1": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Virgin Australia started operating on **31 August 2000** as Virgin Blue, with two aircraft on a single route.",
+        "done_reason": "stop",
+        "prompt_tokens": 269,
+        "gen_tokens": 25,
+        "prefill_duration_sec": 3.734987,
+        "prefill_tok_per_sec": 72.02166968720374,
+        "decode_duration_sec": 2.602204,
+        "decode_tok_per_sec": 9.607240631403226,
+        "wall_duration_sec": 15.446806427,
+        "load_duration_sec": 9.105810717
+      }
+    },
+    "10": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "John Moses Browning (1855–1926) was an American firearms designer, widely regarded as one of the most successful and influential gun designers of the 19th and 20th centuries.\n\nBorn in Ogden, Utah, he began working in his father's gun shop as a child and built his first firearm at age 13. By age 24 he had received his first of 128 U.S. firearm patents.\n\nBrowning pioneered modern repeating, semi-automatic, and automatic firearms. His key innovations included:\n\n* **The telescoping bolt / pistol slide** – the design found on nearly every modern semi-automatic pistol",
+        "done_reason": "length",
+        "prompt_tokens": 566,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 7.624966,
+        "prefill_tok_per_sec": 74.22983918879115,
+        "decode_duration_sec": 15.578118,
+        "decode_tok_per_sec": 8.216653641986792,
+        "wall_duration_sec": 23.209716454,
+        "load_duration_sec": 0.000444384
+      }
+    },
+    "11": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "Thomas Jefferson (April 13, 1743 – July 4, 1826) was an American statesman, diplomat, lawyer, architect, philosopher, and Founding Father who served as the third president of the United States from 1801 to 1809. Among the Committee of Five charged by the Second Continental Congress with authoring the Declaration of Independence, Jefferson was the Declaration's primary author. Following the American Revolutionary War and prior to becoming the nation's third president in 1801, Jefferson was the first United States secretary of state under George Washington and then the nation's second vice president under John Adams.",
+        "done_reason": "stop",
+        "prompt_tokens": 286,
+        "gen_tokens": 125,
+        "prefill_duration_sec": 3.254606,
+        "prefill_tok_per_sec": 87.87546019395282,
+        "decode_duration_sec": 9.203552,
+        "decode_tok_per_sec": 13.581712799579988,
+        "wall_duration_sec": 12.469764604,
+        "load_duration_sec": 0.000472464
+      }
+    },
+    "2": {
+      "category": "classification",
+      "ollama": {
+        "text": "Tope\n\nTope is a species of fish — a shark, *Galeorhinus galeus*, also known as the school shark or tope shark.\n\nRope is not a species of fish.",
+        "done_reason": "stop",
+        "prompt_tokens": 166,
+        "gen_tokens": 45,
+        "prefill_duration_sec": 2.377871,
+        "prefill_tok_per_sec": 69.81034715508116,
+        "decode_duration_sec": 6.585063,
+        "decode_tok_per_sec": 6.833647605193755,
+        "wall_duration_sec": 8.966921607,
+        "load_duration_sec": 0.000513545
+      }
+    },
+    "3": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Camels survive for long without water because of several adaptations:\n\n1.  **Water-efficient kidneys:** Their kidneys produce very concentrated urine, minimizing water loss.\n2.  **Water-efficient sweat glands:** They sweat very little, and only when their body temperature rises above 41°C (106°F).\n3.  **Humps:** Their humps store fat, not water. When they break down fat for energy, it produces metabolic water.\n4.  **Nose and respiratory system:** Their nostrils can reabsorb moisture from exhaled air, and they can close them when not breathing.\n5.  **Temperature",
+        "done_reason": "length",
+        "prompt_tokens": 165,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 2.3505789999999998,
+        "prefill_tok_per_sec": 70.19547098821185,
+        "decode_duration_sec": 19.403489,
+        "decode_tok_per_sec": 6.596751749131303,
+        "wall_duration_sec": 21.757753708,
+        "load_duration_sec": 0.000478144
+      }
+    },
+    "4": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "Alice",
+        "done_reason": "stop",
+        "prompt_tokens": 177,
+        "gen_tokens": 2,
+        "prefill_duration_sec": 2.551935,
+        "prefill_tok_per_sec": 69.35913336350652,
+        "decode_duration_sec": 0.371064,
+        "decode_tok_per_sec": 5.389905784446888,
+        "wall_duration_sec": 2.926751585,
+        "load_duration_sec": 0.000482414
+      }
+    },
+    "5": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "July 10, 1981",
+        "done_reason": "stop",
+        "prompt_tokens": 476,
+        "gen_tokens": 8,
+        "prefill_duration_sec": 6.368628,
+        "prefill_tok_per_sec": 74.74137286712303,
+        "decode_duration_sec": 0.741482,
+        "decode_tok_per_sec": 10.789203244313416,
+        "wall_duration_sec": 7.11372318,
+        "load_duration_sec": 0.000532915
+      }
+    },
+    "6": {
+      "category": "information_extraction",
+      "ollama": {
+        "text": "No.\n\nStalemate is a draw, regardless of material.\n\nIf the player to move is not in check and has no legal moves, the game ends immediately as a draw — even if that player is down a queen, or the other player has a huge material advantage.\n\nThat's why it's a defensive resource: the weaker side tries to force stalemate to escape a losing position.",
+        "done_reason": "stop",
+        "prompt_tokens": 374,
+        "gen_tokens": 78,
+        "prefill_duration_sec": 5.069552,
+        "prefill_tok_per_sec": 73.77377724895612,
+        "decode_duration_sec": 9.656597,
+        "decode_tok_per_sec": 8.077379640053323,
+        "wall_duration_sec": 14.735169469,
+        "load_duration_sec": 0.000557974
+      }
+    },
+    "7": {
+      "category": "closed_qa",
+      "ollama": {
+        "text": "Based on the reference text:\n\n* **Where does it take place?** Grant Park in Chicago\n* **Who started it?** Perry Farrell, singer of the group Jane's Addiction\n* **What is it?** An annual American four-day music festival",
+        "done_reason": "stop",
+        "prompt_tokens": 368,
+        "gen_tokens": 53,
+        "prefill_duration_sec": 4.971989,
+        "prefill_tok_per_sec": 74.01464484334137,
+        "decode_duration_sec": 4.053909,
+        "decode_tok_per_sec": 13.07380111393719,
+        "wall_duration_sec": 9.034989629,
+        "load_duration_sec": 0.000478214
+      }
+    },
+    "8": {
+      "category": "open_qa",
+      "ollama": {
+        "text": "The land for the UN Headquarters in New York was given by **John D. Rockefeller Jr.**\n\nIn 1946, he donated 18 acres of land on the East Side of Manhattan (between 42nd and 44th Streets, and First and Second Avenues) — land that was previously part of his family's Rockefeller Center complex — from his own personal funds.\n\nHe also contributed $8.5 million toward the construction costs.",
+        "done_reason": "stop",
+        "prompt_tokens": 167,
+        "gen_tokens": 92,
+        "prefill_duration_sec": 2.404139,
+        "prefill_tok_per_sec": 69.46353767398641,
+        "decode_duration_sec": 15.739471,
+        "decode_tok_per_sec": 5.8451773887445135,
+        "wall_duration_sec": 18.152069695,
+        "load_duration_sec": 0.000453834
+      }
+    },
+    "9": {
+      "category": "brainstorming",
+      "ollama": {
+        "text": "Mobile phones are not inherently \"bad\" for humans, but excessive or unhealthy use can cause a range of physical, mental, and social problems. Here's a breakdown:\n\n### 1. Physical Health Effects\n*   **Eye Strain \u0026 Headaches:** Staring at screens for long hours causes digital eye strain, dry eyes, and headaches.\n*   **Poor Posture:** Constantly looking down at a phone causes \"text neck,\" neck pain, shoulder pain, and back pain.\n*   **Sleep Disruption:** The blue light emitted by screens suppresses melatonin (the sleep hormone), making it harder to fall asleep and reducing sleep",
+        "done_reason": "length",
+        "prompt_tokens": 161,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 2.351107,
+        "prefill_tok_per_sec": 68.47838060964474,
+        "decode_duration_sec": 18.925662,
+        "decode_tok_per_sec": 6.763303709006322,
+        "wall_duration_sec": 21.28049859,
+        "load_duration_sec": 0.000504894
+      }
+    }
+  }
+}

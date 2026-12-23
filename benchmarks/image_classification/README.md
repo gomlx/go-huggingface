@@ -1,6 +1,6 @@
 # Image Classification Benchmark (`benchmarks/image_classification`)
 
-Benchmarks HuggingFace image classification models on [ImageNet-21K](https://huggingface.co/datasets/gmongaras/Imagenet21K) (`examples/ImageNet21K`) across GoMLX backends (`xla:cuda`, `cuda`, `xla:cpu`, `go`, `mps`, `mlx`).
+Benchmarks HuggingFace image classification models on [ImageNet-21K](https://huggingface.co/datasets/gmongaras/Imagenet21K) (`datasets/imagenet21k`) across GoMLX backends (`xla:cuda`, `cuda`, `xla:cpu`, `go`, `mps`, `mlx`).
 
 ## Supported Models
 

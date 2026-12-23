@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"runtime/pprof"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,8 +17,6 @@ import (
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support"
 	"github.com/gomlx/compute/support/humanize"
-	"github.com/gomlx/go-huggingface/datasets"
-	"github.com/gomlx/go-huggingface/examples/dolly"
 	"github.com/gomlx/go-huggingface/hub"
 	"github.com/gomlx/go-huggingface/internal/ollamaclient"
 	"github.com/gomlx/go-huggingface/models/transformer"
@@ -29,6 +29,7 @@ import (
 	"github.com/gomlx/gomlx/ml/layers/attention"
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
+	"github.com/gomlx/gomlx/ml/zoo/transformer/dflash"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/sample"
 	"github.com/gomlx/gomlx/ui/commandline"
 	"k8s.io/klog/v2"
@@ -37,17 +38,25 @@ import (
 var (
 	flagNum           = flag.Int("n", 1, "Number of examples to print from the dataset.")
 	flagExample       = flag.Int("ex", 1, "1-based example number to start from in the dataset.")
+	flagWarmup        = flag.Int("warmup", 1, "Number of initial examples skipped from summary timing averages (warm-up). Set to 0 to include all examples.")
+	flagDataset       = flag.String("dataset", datasetDolly, "Dataset to read prompts from: \"dolly\" (databricks-dolly-15k) or \"swebench\" (princeton-nlp/SWE-bench_Verified).")
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
+	flagDraft         = flag.String("draft", "#auto", "Speculative decoding draft model (DFlash / DFlash2): \"#auto\" (default) auto-loads a companion dflash*.gguf in -model's repo when present, a \".gguf\" filename loads it from -model's repo, a HuggingFace repo spec loads an external draft repo, and \"\"/\"none\"/\"off\" disables drafting.")
+	flagDraftBlock    = flag.Int("draft_block", 0, "Draft block size (1 anchor + block-1 speculated tokens; e.g. 5 = 4 draft tokens). 0 defaults to the teacher-forced baseline's draft_block (for -model), 5 for Ollama llamacpp (8 for mlx) when a DRAFT layer is present, or the draft model's configured block_size. Set to 1 (or -draft=none) to disable Ollama drafting.")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
 	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
+	flagOllamaRaw     = flag.Bool("ollama_raw", false, "Send pre-formatted raw prompts (raw: true) to Ollama bypassing its Modelfile template/renderer, matching GoMLX's chat template and -system_prompt.")
 	flagORT           = flag.String("ort", "", "HuggingFace ONNX model repository to run directly via ONNX Runtime (e.g. \"KnightsAnalytics/qwen3-4B-int4\"). Can be used alone with -save to produce a reference baseline, or alongside -model to compare.")
 	flagORTEP         = flag.String("ort_ep", "cuda", "ONNX Runtime execution provider for -ort: \"cuda\" or \"cpu\".")
 	flagORTLib        = flag.String("ort_lib", "", "Path to libonnxruntime shared library for -ort (defaults to ORT_SO_PATH or standard install locations).")
 	flagPromptTokens  = flag.Int("prompt_tokens", 1024, "Maximum number of tokens used for prompt+context.")
 	flagGenTokens     = flag.Int("gen_tokens", 128, "Maximum number of tokens to generate.")
+	flagSystemPrompt  = flag.String("system_prompt", "#auto", "System prompt to prepend to each example. \"#auto\" extracts the model's default system prompt from its chat template (if defined); set to \"\" to disable, or pass any custom string.")
 	flagDonateStore   = flag.Bool("donate_store", true, "Donate model weights to shared backend constants for pre-packing without duplicating memory.")
 	flagMMap          = flag.Bool("mmap", false, "Use memory-mapped file I/O (mmap) when loading safetensors weights. Disabling mmap avoids counting the file size toward MaxRSS.")
 	flagForceF32      = flag.Bool("force_f32", false, "Force Float32 weights and computation instead of native Float16/BFloat16.")
+	flagDType         = flag.String("dtype", "", "Optional computation/activation dtype override for GoMLX models (\"\", \"f32\", \"f16\", \"bf16\"). Useful for testing half-precision activations on quantized GGUF models.")
+	flagKVDType       = flag.String("kv_dtype", "", "Optional KV cache dtype override for GoMLX models (\"\", \"f32\", \"f16\", \"bf16\"). Useful for half-precision KV cache with Float32 activations on quantized GGUF models.")
 	flagCPUProf       = flag.String("cpuprof", "", "If set, writes a CPU profile of the generation loop to this file.")
 	flagQuiet         = flag.Bool("quiet", false, "Only print the final summary averages, suppressing item-by-item output.")
 	flagSave          = flag.String("save", "", "If set, writes generated sentences, timings, speeds, and flags to this JSON file indexed by example number.")
@@ -55,9 +64,30 @@ var (
 )
 
 type chatTemplate struct {
-	prefix    string
-	suffix    string
-	stopToken string
+	bosPrefix    string
+	systemPrefix string
+	systemSuffix string
+	userPrefix   string
+	suffix       string
+	stopToken    string
+}
+
+func (t chatTemplate) fullPrefix(systemPrompt string) string {
+	if t.userPrefix == "" {
+		if systemPrompt != "" {
+			return systemPrompt + "\n\n"
+		}
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(t.bosPrefix)
+	if systemPrompt != "" && t.systemPrefix != "" {
+		sb.WriteString(t.systemPrefix)
+		sb.WriteString(systemPrompt)
+		sb.WriteString(t.systemSuffix)
+	}
+	sb.WriteString(t.userPrefix)
+	return sb.String()
 }
 
 func detectChatTemplate(tok tokenizers.Tokenizer) chatTemplate {
@@ -67,34 +97,76 @@ func detectChatTemplate(tok tokenizers.Tokenizer) chatTemplate {
 	if !ok {
 		return chatTemplate{}
 	}
+	if _, hasStart := ttid.TokenToID("<|start|>"); hasStart {
+		if _, hasMsg := ttid.TokenToID("<|message|>"); hasMsg {
+			if _, hasEot := ttid.TokenToID("<|eot|>"); hasEot {
+				return chatTemplate{
+					systemPrefix: "<|start|>system<|message|>",
+					systemSuffix: "<|eot|>",
+					userPrefix:   "<|start|>user<|message|>",
+					suffix:       "<|eot|><|start|>assistant to=user<|message|>",
+					stopToken:    "<|eot|>",
+				}
+			}
+		}
+	}
 	if _, hasStart := ttid.TokenToID("<|turn>"); hasStart {
 		if _, hasEnd := ttid.TokenToID("<turn|>"); hasEnd {
 			return chatTemplate{
-				prefix:    "<bos><|turn>user\n",
-				suffix:    "<turn|>\n<|turn>model\n",
-				stopToken: "<turn|>",
+				bosPrefix:    "<bos>",
+				systemPrefix: "<|turn>system\n",
+				systemSuffix: "<turn|>\n",
+				userPrefix:   "<|turn>user\n",
+				suffix:       "<turn|>\n<|turn>model\n",
+				stopToken:    "<turn|>",
 			}
 		}
 	}
 	if _, hasStart := ttid.TokenToID("<start_of_turn>"); hasStart {
 		if _, hasEnd := ttid.TokenToID("<end_of_turn>"); hasEnd {
 			return chatTemplate{
-				prefix:    "<bos><start_of_turn>user\n",
-				suffix:    "<end_of_turn>\n<start_of_turn>model\n",
-				stopToken: "<end_of_turn>",
+				bosPrefix:    "<bos>",
+				systemPrefix: "<start_of_turn>system\n",
+				systemSuffix: "<end_of_turn>\n",
+				userPrefix:   "<start_of_turn>user\n",
+				suffix:       "<end_of_turn>\n<start_of_turn>model\n",
+				stopToken:    "<end_of_turn>",
 			}
 		}
 	}
 	if _, hasStart := ttid.TokenToID("<|im_start|>"); hasStart {
 		if _, hasEnd := ttid.TokenToID("<|im_end|>"); hasEnd {
 			return chatTemplate{
-				prefix:    "<|im_start|>user\n",
-				suffix:    "<|im_end|>\n<|im_start|>assistant\n",
-				stopToken: "<|im_end|>",
+				systemPrefix: "<|im_start|>system\n",
+				systemSuffix: "<|im_end|>\n",
+				userPrefix:   "<|im_start|>user\n",
+				suffix:       "<|im_end|>\n<|im_start|>assistant\n",
+				stopToken:    "<|im_end|>",
 			}
 		}
 	}
 	return chatTemplate{}
+}
+
+func resolveSystemPrompt(flagVal string, refDate time.Time, fetchDefault func(tokenizers.DefaultSystemPromptOptions) (string, error)) string {
+	if flagVal == "" {
+		return ""
+	}
+	if flagVal != "#auto" {
+		fmt.Printf("- System prompt: custom (%d chars)\n", len(flagVal))
+		return flagVal
+	}
+	prompt, err := fetchDefault(tokenizers.DefaultSystemPromptOptions{Date: refDate})
+	if err != nil {
+		if !errors.Is(err, tokenizers.ErrNoChatTemplate) {
+			fmt.Fprintf(os.Stderr, "WARNING: could not extract default system prompt (#auto): %v; proceeding without a system prompt\n", err)
+		}
+		return ""
+	}
+	if prompt != "" {
+		fmt.Printf("- System prompt (#auto): %d chars\n", len(prompt))
+	}
+	return prompt
 }
 
 type generatorRunner struct {
@@ -107,18 +179,55 @@ type generatorRunner struct {
 	headDim           int
 	dtype             dtypes.DType
 	tokenizer         tokenizers.Tokenizer
-	promptExec        *model.Exec
-	promptExecDynamic *model.Exec
-	genExec           *model.Exec
-	compiledShapes    map[string]bool
+	promptExec             *model.Exec
+	promptExecDynamic      *model.Exec
+	genExec                *model.Exec
+	dflashModel            *transformer.DFlashModel
+	drafter                *dflash.Drafter
+	draftName              string
+	draftTargetLayers      []int
+	draftSlidingWindow     int
+	draftPromptExec        *model.Exec
+	draftPromptExecDynamic *model.Exec
+	draftVerifyExec        *model.Exec
+	compiledShapes         map[string]bool
 	template          chatTemplate
+	systemPrompt      string
 	prefixIDs         []int
 	suffixIDs         []int
 	stopTokens        map[int]bool
 	padTokenID        int
 }
 
-func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
+// resolveDraftBlockSize picks the effective speculative block size (1 anchor + block-1 drafted tokens):
+// explicit CLI override (-draft_block >= 2) > teacher baseline draft_block (>= 2) > draft model default.
+func resolveDraftBlockSize(cliOverride, teacherBlock, modelDefault int) int {
+	if cliOverride >= 2 {
+		return cliOverride
+	}
+	if teacherBlock >= 2 {
+		return teacherBlock
+	}
+	return modelDefault
+}
+
+// parseOptionalFloatDType parses a CLI float dtype flag value ("", "f32"/"float32", "f16"/"float16", "bf16"/"bfloat16").
+func parseOptionalFloatDType(s string) (dtypes.DType, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "auto":
+		return dtypes.InvalidDType, nil
+	case "f32", "fp32", "float32":
+		return dtypes.Float32, nil
+	case "f16", "fp16", "float16":
+		return dtypes.Float16, nil
+	case "bf16", "bfloat16":
+		return dtypes.BFloat16, nil
+	default:
+		return dtypes.InvalidDType, fmt.Errorf("unsupported float dtype %q (expected f32, f16, or bf16)", s)
+	}
+}
+
+func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock int) (*generatorRunner, error) {
 	backend, err := compute.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize backend: %w", err)
@@ -135,7 +244,7 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 	fmt.Printf("done (%s)\n", humanize.Duration(time.Since(start)))
 
 	if shouldLoadONNX(repo) {
-		runner, err := newONNXGeneratorRunner(backend, repo, modelRepo)
+		runner, err := newONNXGeneratorRunner(backend, repo, modelRepo, refDate)
 		if err != nil {
 			backend.Finalize()
 			return nil, err
@@ -150,7 +259,23 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 		backend.Finalize()
 		return nil, fmt.Errorf("failed to load model config: %w", err)
 	}
+	overrideDType, err := parseOptionalFloatDType(*flagDType)
+	if err != nil {
+		backend.Finalize()
+		return nil, fmt.Errorf("invalid -dtype: %w", err)
+	}
+	overrideKVDType, err := parseOptionalFloatDType(*flagKVDType)
+	if err != nil {
+		backend.Finalize()
+		return nil, fmt.Errorf("invalid -kv_dtype: %w", err)
+	}
 	hfModel.WithCausalMask(true).WithMMap(*flagMMap).WithForceFloat32(*flagForceF32).WithOnlyLastTokenLogits(true)
+	if overrideDType != dtypes.InvalidDType {
+		hfModel.WithDType(overrideDType)
+	}
+	if overrideKVDType != dtypes.InvalidDType {
+		hfModel.WithKVCacheDType(overrideKVDType)
+	}
 	fmt.Printf("done (%s)\n", humanize.Duration(time.Since(start)))
 
 	descLines := strings.Split(hfModel.Description(), "\n")
@@ -171,6 +296,67 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 	}
 	fmt.Printf("done (%s, MaxRSS=%s)\n", humanize.Duration(time.Since(start)), humanize.Bytes(support.MaxRSS()))
 
+	var (
+		dflashModel        *transformer.DFlashModel
+		drafter            *dflash.Drafter
+		draftTargetLayers  []int
+		draftSlidingWindow int
+		draftName          string
+	)
+	draftSpec := strings.TrimSpace(*flagDraft)
+	draftLower := strings.ToLower(draftSpec)
+	draftDisabled := draftSpec == "" || draftLower == "none" || draftLower == "false" || draftLower == "off"
+	draftAuto := draftLower == "#auto" || draftLower == "auto"
+	if !draftDisabled && (!draftAuto || len(hfModel.DraftGGUFFiles()) > 0) {
+		fmt.Printf("- Loading DFlash draft model (%q)... ", draftSpec)
+		start = time.Now()
+		var draftErr error
+		switch {
+		case draftAuto:
+			dflashModel, draftErr = hfModel.LoadDFlash(nil)
+		case strings.HasSuffix(draftLower, ".gguf") && !strings.Contains(draftSpec, "/"):
+			dflashModel, draftErr = hfModel.LoadDFlash(nil, draftSpec)
+		default:
+			dflashModel, draftErr = hfModel.LoadDFlash(hub.New(draftSpec))
+		}
+		if draftErr != nil {
+			backend.Finalize()
+			return nil, fmt.Errorf("failed to load draft model %q: %w", draftSpec, draftErr)
+		}
+		if err := dflashModel.LoadStore(backend, store); err != nil {
+			backend.Finalize()
+			return nil, fmt.Errorf("failed to load draft weights into store: %w", err)
+		}
+		fmt.Printf("done (%s, MaxRSS=%s)\n", humanize.Duration(time.Since(start)), humanize.Bytes(support.MaxRSS()))
+		fmt.Printf("- Draft description: %s\n", dflashModel.Description())
+		draftTargetLayers = dflashModel.TargetLayerIDs()
+		draftSlidingWindow = dflashModel.Config.SlidingWindow
+		if dflashModel.GGUFFile != "" {
+			draftName = dflashModel.GGUFFile
+		} else {
+			draftName = draftSpec
+		}
+		// Preserve /dflash/* variables across target graph compilations when donating weights
+		// into shared backend constants so both target and draft weights get pre-packed zero-copy.
+		store.WithKeepUnusedOnDonate(true)
+		dflashGoMLX := dflashModel.CreateGoMLXModel(hfModel, store)
+		modelDefaultBlock := dflashModel.BlockSize()
+		effectiveBlock := resolveDraftBlockSize(*flagDraftBlock, teacherDraftBlock, modelDefaultBlock)
+		if effectiveBlock >= 2 && effectiveBlock != modelDefaultBlock {
+			dflashGoMLX.WithBlockSize(effectiveBlock)
+			hfModel.WithDraftBlockSize(effectiveBlock)
+			if *flagDraftBlock >= 2 {
+				fmt.Printf("- Draft block size: %d (from -draft_block; model default is %d)\n", effectiveBlock, modelDefaultBlock)
+			} else {
+				fmt.Printf("- Draft block size: %d (from teacher-forced baseline; model default is %d)\n", effectiveBlock, modelDefaultBlock)
+			}
+		} else if teacherDraftBlock >= 2 && *flagDraftBlock < 2 {
+			fmt.Printf("- Draft block size: %d (matches teacher-forced baseline)\n", effectiveBlock)
+		}
+		drafter = dflash.NewDrafter(dflashGoMLX).
+			WithDonateStore(*flagDonateStore)
+	}
+
 	tokenizer, err := hfModel.GetTokenizer()
 	if err != nil {
 		backend.Finalize()
@@ -180,6 +366,16 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 	kvCacheConfig := hfModel.KVCacheConfig()
 	tm := hfModel.CreateGoMLXModel(store.RootScope())
 	tm.PopulateKVCacheConfigs()
+	fmt.Printf("- Compute dtype: %s (norm: %s, KV cache: %s)\n",
+		tm.DType,
+		func() dtypes.DType {
+			if tm.NormDType != dtypes.InvalidDType {
+				return tm.NormDType
+			}
+			return tm.DType
+		}(),
+		kvCacheConfig.EffectiveDType(tm.DType),
+	)
 
 	stopTokens := make(map[int]bool)
 	if eosTokenID, err := tokenizer.SpecialTokenID(tapi.TokEndOfSentence); err == nil {
@@ -202,26 +398,36 @@ func newGeneratorRunner(modelRepo string) (*generatorRunner, error) {
 		}
 	}
 
+	sysPrompt := resolveSystemPrompt(*flagSystemPrompt, refDate, func(opts tokenizers.DefaultSystemPromptOptions) (string, error) {
+		return hfModel.DefaultSystemPrompt(opts)
+	})
+
 	var prefixIDs, suffixIDs []int
-	if tmpl.prefix != "" {
-		prefixIDs = tokenizer.Encode(tmpl.prefix)
+	if fullPrefix := tmpl.fullPrefix(sysPrompt); fullPrefix != "" {
+		prefixIDs = tokenizer.Encode(fullPrefix)
 	}
 	if tmpl.suffix != "" {
-		suffixIDs = tokenizer.Encode(tmpl.suffix)
+		suffixIDs = encodeWithoutSpecialTokens(tokenizer, tmpl.suffix)
 	}
 
 	fmt.Println()
 	return &generatorRunner{
-		backend:        backend,
-		store:          store,
-		hfModel:        hfModel,
-		kvCacheConfig:  kvCacheConfig,
+		backend:           backend,
+		store:             store,
+		hfModel:           hfModel,
+		dflashModel:       dflashModel,
+		drafter:            drafter,
+		draftName:          draftName,
+		draftTargetLayers:  draftTargetLayers,
+		draftSlidingWindow: draftSlidingWindow,
+		kvCacheConfig:     kvCacheConfig,
 		numKVHeads:     tm.NumKVHeads,
 		headDim:        tm.HeadDim,
 		dtype:          tm.DType,
 		tokenizer:      tokenizer,
 		compiledShapes: make(map[string]bool),
 		template:       tmpl,
+		systemPrompt:   sysPrompt,
 		prefixIDs:      prefixIDs,
 		suffixIDs:      suffixIDs,
 		stopTokens:     stopTokens,
@@ -239,6 +445,18 @@ func (r *generatorRunner) close() {
 	if r.genExec != nil {
 		r.genExec.Finalize()
 	}
+	if r.draftPromptExec != nil {
+		r.draftPromptExec.Finalize()
+	}
+	if r.draftPromptExecDynamic != nil {
+		r.draftPromptExecDynamic.Finalize()
+	}
+	if r.draftVerifyExec != nil {
+		r.draftVerifyExec.Finalize()
+	}
+	if r.drafter != nil {
+		r.drafter.Finalize()
+	}
 	if r.onnxState != nil {
 		r.onnxState.close()
 	}
@@ -247,18 +465,13 @@ func (r *generatorRunner) close() {
 	}
 }
 
-func formatUserPrompt(record dolly.Record) string {
-	var sb strings.Builder
-	sb.WriteString(strings.TrimSpace(record.Instruction))
-	if ctx := strings.TrimSpace(record.Context); ctx != "" {
-		sb.WriteString("\n\nContext:\n")
-		sb.WriteString(ctx)
+func (r *generatorRunner) encodePrompt(record promptExample, maxPromptTokens int) []int {
+	var bodyIDs []int
+	if len(r.prefixIDs) > 0 {
+		bodyIDs = encodeWithoutSpecialTokens(r.tokenizer, record.Prompt)
+	} else {
+		bodyIDs = r.tokenizer.Encode(record.Prompt)
 	}
-	return sb.String()
-}
-
-func (r *generatorRunner) encodePrompt(record dolly.Record, maxPromptTokens int) []int {
-	bodyIDs := r.tokenizer.Encode(formatUserPrompt(record))
 
 	if maxPromptTokens > 0 {
 		overhead := len(r.prefixIDs) + len(r.suffixIDs)
@@ -389,6 +602,10 @@ type genResult struct {
 	totalTime            time.Duration
 	compileTime          time.Duration
 	compileCount         int
+	draftSteps           int
+	draftProposed        int
+	draftAccepted        int
+	draftPosAccepted     []int
 	teacherForced        bool
 	teacherExactMatch    bool
 	teacherMatchedTokens int
@@ -560,7 +777,10 @@ func extractSingleToken(t *tensors.Tensor) (int, error) {
 //
 // When ref != nil, each decode step feeds the saved reference token while checking whether GoMLX's
 // own greedy prediction matches it. When ref == nil, it runs free-running greedy generation.
-func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenTokens int, ref *teacherRef) (genResult, error) {
+func (r *generatorRunner) generate(record promptExample, maxPromptTokens, maxGenTokens int, ref *teacherRef) (genResult, error) {
+	if r.drafter != nil {
+		return r.generateWithDraft(record, maxPromptTokens, maxGenTokens, ref)
+	}
 	promptIDs := r.encodePrompt(record, maxPromptTokens)
 	promptLen := len(promptIDs)
 	maxTotalLen := maxPromptTokens + maxGenTokens
@@ -951,40 +1171,241 @@ func (r *generatorRunner) generate(record dolly.Record, maxPromptTokens, maxGenT
 }
 
 type ollamaRunner struct {
-	client  *ollamaclient.Client
-	model   string
-	version string
+	client          *ollamaclient.Client
+	model           string
+	version         string
+	runner          string
+	raw             bool
+	hasDraft        bool
+	draftBlock      int
+	draftNumPredict *int
+	template        chatTemplate
+	systemPrompt    string
+	stopTokens      []string
 }
 
-func newOllamaRunner(baseURL, modelName string) (*ollamaRunner, error) {
+// hasOllamaDraft reports whether an Ollama model includes a speculative draft model:
+// either a `DRAFT ` directive in Modelfile (GGUF/llamacpp) or `draft.*` tensors in
+// `/api/show` verbose metadata (safetensors/mlx).
+func hasOllamaDraft(show *ollamaclient.ShowResponse) bool {
+	if show == nil {
+		return false
+	}
+	for _, line := range strings.Split(show.Modelfile, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToUpper(trimmed), "DRAFT ") {
+			return true
+		}
+	}
+	for _, t := range show.Tensors {
+		if strings.HasPrefix(t.Name, "draft.") {
+			return true
+		}
+	}
+	return false
+}
+
+// parseOllamaDraftNumPredict extracts an explicit `draft_num_predict <N>` setting from
+// Ollama's `/api/show` parameters text, if present.
+func parseOllamaDraftNumPredict(parameters string) (int, bool) {
+	for _, line := range strings.Split(parameters, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "draft_num_predict") {
+			if n, err := strconv.Atoi(fields[1]); err == nil {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// resolveOllamaDraftBlock determines the effective speculative block size (1 anchor + n_draft)
+// and optional `options.draft_num_predict` value to send to Ollama.
+//
+// When hasDraft is false, drafting is inactive (blockSize=0, draftNumPredict=nil).
+// When hasDraft is true:
+//   - `-draft=none|off|false|""` or `-draft_block=1` disables drafting (blockSize=0, draftNumPredict=0).
+//   - `-draft_block >= 2` sets blockSize=cliDraftBlock and sends draft_num_predict=cliDraftBlock-1.
+//   - `-draft_block == 0` defaults to 8 on mlxrunner (dflash2Depth=7) or 5 on llamacpp
+//     (Ollama's default DraftNumPredict=4, honoring any Modelfile `draft_num_predict` parameter).
+func resolveOllamaDraftBlock(hasDraft bool, runner, modelfileParams string, cliDraftBlock int, cliDraftSpec string) (blockSize int, draftNumPredict *int) {
+	if !hasDraft {
+		return 0, nil
+	}
+	draftSpec := strings.TrimSpace(cliDraftSpec)
+	draftLower := strings.ToLower(draftSpec)
+	draftDisabled := draftSpec == "" || draftLower == "none" || draftLower == "false" || draftLower == "off"
+	if draftDisabled || cliDraftBlock == 1 {
+		zero := 0
+		return 0, &zero
+	}
+	if cliDraftBlock >= 2 {
+		dnp := cliDraftBlock - 1
+		return cliDraftBlock, &dnp
+	}
+	if strings.Contains(strings.ToLower(runner), "mlx") {
+		// Ollama's mlxrunner uses fixed dflash2Depth=7 (block size 8) for DFlash2 models
+		// and does not read options.draft_num_predict.
+		return 8, nil
+	}
+	if n, ok := parseOllamaDraftNumPredict(modelfileParams); ok {
+		if n <= 0 {
+			return 0, nil
+		}
+		return n + 1, &n
+	}
+	const defaultOllamaDraftNumPredict = 4
+	dnp := defaultOllamaDraftNumPredict
+	return dnp + 1, &dnp
+}
+
+func detectOllamaChatTemplate(show *ollamaclient.ShowResponse) (tmpl chatTemplate, stopTokens []string) {
+	if show == nil {
+		return chatTemplate{}, nil
+	}
+	renderer := strings.ToLower(show.Renderer)
+	arch := ""
+	if v, ok := show.ModelInfo["general.architecture"].(string); ok {
+		arch = strings.ToLower(v)
+	}
+	rawTmpl := show.Template
+	addBOS := false
+	if v, ok := show.ModelInfo["tokenizer.ggml.add_bos_token"].(bool); ok {
+		addBOS = v
+	}
+
+	switch {
+	case strings.Contains(renderer, "glimmer") || strings.Contains(arch, "glimmer"):
+		tmpl = chatTemplate{
+			bosPrefix:    "<|begin_of_text|>",
+			systemPrefix: "<|start|>system<|message|>",
+			systemSuffix: "<|eot|>",
+			userPrefix:   "<|start|>user<|message|>",
+			suffix:       "<|eot|><|start|>assistant to=user<|message|>",
+			stopToken:    "<|eot|>",
+		}
+		stopTokens = []string{"<|eot|>", "<|end_of_text|>"}
+	case strings.Contains(renderer, "gemma4") || strings.Contains(rawTmpl, "<|turn>"):
+		tmpl = chatTemplate{
+			bosPrefix:    "<bos>",
+			systemPrefix: "<|turn>system\n",
+			systemSuffix: "<turn|>\n",
+			userPrefix:   "<|turn>user\n",
+			suffix:       "<turn|>\n<|turn>model\n",
+			stopToken:    "<turn|>",
+		}
+		stopTokens = []string{"<turn|>"}
+	case strings.Contains(arch, "gemma") || strings.Contains(rawTmpl, "<start_of_turn>"):
+		tmpl = chatTemplate{
+			bosPrefix:    "<bos>",
+			systemPrefix: "<start_of_turn>system\n",
+			systemSuffix: "<end_of_turn>\n",
+			userPrefix:   "<start_of_turn>user\n",
+			suffix:       "<end_of_turn>\n<start_of_turn>model\n",
+			stopToken:    "<end_of_turn>",
+		}
+		stopTokens = []string{"<end_of_turn>"}
+	case strings.Contains(arch, "qwen") || strings.Contains(rawTmpl, "<|im_start|>"):
+		tmpl = chatTemplate{
+			systemPrefix: "<|im_start|>system\n",
+			systemSuffix: "<|im_end|>\n",
+			userPrefix:   "<|im_start|>user\n",
+			suffix:       "<|im_end|>\n<|im_start|>assistant\n",
+			stopToken:    "<|im_end|>",
+		}
+		stopTokens = []string{"<|im_end|>"}
+	}
+	if addBOS {
+		// Ollama automatically prepends BOS in raw mode when add_bos_token is true.
+		tmpl.bosPrefix = ""
+	}
+	return tmpl, stopTokens
+}
+
+func newOllamaRunner(baseURL, modelName string, raw bool, refDate time.Time, modelRunner *generatorRunner) (*ollamaRunner, error) {
 	client := ollamaclient.New(baseURL)
 	ver, err := client.Version(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to Ollama at %s: %w", client.BaseURL(), err)
 	}
-	fmt.Printf("- Ollama: %s (version %s), model %q\n", client.BaseURL(), ver, modelName)
-	return &ollamaRunner{
+	r := &ollamaRunner{
 		client:  client,
 		model:   modelName,
 		version: ver,
-	}, nil
+		raw:     raw,
+	}
+	show, showErr := client.Show(context.Background(), modelName)
+	if showErr == nil && show != nil {
+		r.runner = show.Details.Runner
+		r.hasDraft = hasOllamaDraft(show)
+		r.draftBlock, r.draftNumPredict = resolveOllamaDraftBlock(
+			r.hasDraft, r.runner, show.Parameters, *flagDraftBlock, *flagDraft,
+		)
+	}
+	metaParts := []string{fmt.Sprintf("raw=%t", raw)}
+	if r.runner != "" {
+		metaParts = append(metaParts, fmt.Sprintf("runner=%s", r.runner))
+	}
+	if r.draftBlock >= 2 {
+		metaParts = append(metaParts, fmt.Sprintf("draft_block=%d", r.draftBlock))
+	} else if r.hasDraft {
+		metaParts = append(metaParts, "draft=disabled")
+	}
+	fmt.Printf("- Ollama: %s (version %s), model %q (%s)\n", client.BaseURL(), ver, modelName, strings.Join(metaParts, ", "))
+	if raw {
+		if showErr != nil {
+			return nil, fmt.Errorf("failed to inspect Ollama model %q for -ollama_raw: %w", modelName, showErr)
+		}
+		tmpl, stops := detectOllamaChatTemplate(show)
+		if modelRunner != nil {
+			tmpl = modelRunner.template
+			if v, ok := show.ModelInfo["tokenizer.ggml.add_bos_token"].(bool); ok && v {
+				tmpl.bosPrefix = ""
+			}
+			r.systemPrompt = modelRunner.systemPrompt
+		} else {
+			r.systemPrompt = resolveSystemPrompt(*flagSystemPrompt, refDate, func(opts tokenizers.DefaultSystemPromptOptions) (string, error) {
+				if ct, ok := show.ModelInfo["tokenizer.chat_template"].(string); ok && strings.TrimSpace(ct) != "" {
+					return tokenizers.ExtractDefaultSystemPrompt(ct, opts)
+				}
+				return "", tokenizers.ErrNoChatTemplate
+			})
+		}
+		if len(stops) == 0 && tmpl.stopToken != "" {
+			stops = []string{tmpl.stopToken}
+		}
+		r.template = tmpl
+		r.stopTokens = stops
+	}
+	return r, nil
 }
 
-func (o *ollamaRunner) generate(record dolly.Record, maxPromptTokens, maxGenTokens int) (*ollamaclient.GenerateResponse, error) {
+func (o *ollamaRunner) generate(record promptExample, maxPromptTokens, maxGenTokens int) (*ollamaclient.GenerateResponse, error) {
 	temp := 0.0
-	think := false
 	numPredict := maxGenTokens
 	numCtx := maxPromptTokens + maxGenTokens
-	return o.client.Generate(context.Background(), &ollamaclient.GenerateRequest{
-		Model:  o.model,
-		Prompt: formatUserPrompt(record),
-		Think:  &think,
+	req := &ollamaclient.GenerateRequest{
+		Model: o.model,
 		Options: &ollamaclient.Options{
-			Temperature: &temp,
-			NumPredict:  &numPredict,
-			NumCtx:      &numCtx,
+			Temperature:     &temp,
+			NumPredict:      &numPredict,
+			NumCtx:          &numCtx,
+			DraftNumPredict: o.draftNumPredict,
 		},
-	})
+	}
+	if o.raw {
+		req.Raw = true
+		req.Prompt = o.template.fullPrefix(o.systemPrompt) + record.Prompt + o.template.suffix
+		req.Options.Stop = o.stopTokens
+	} else {
+		think := false
+		req.Prompt = record.Prompt
+		req.Think = &think
+		if *flagSystemPrompt != "#auto" && *flagSystemPrompt != "" {
+			req.System = *flagSystemPrompt
+		}
+	}
+	return o.client.Generate(context.Background(), req)
 }
 
 func firstDiffByte(a, b string) int {
@@ -1015,6 +1436,14 @@ func main() {
 	if *flagExample < 1 {
 		klog.Fatalf("-ex must be >= 1, got %d", *flagExample)
 	}
+	if *flagWarmup < 0 {
+		klog.Fatalf("-warmup must be >= 0, got %d", *flagWarmup)
+	}
+
+	datasetName, err := normalizeDatasetName(*flagDataset)
+	if err != nil {
+		klog.Fatalf("%v", err)
+	}
 
 	if *flagModel != "" || *flagOllama != "" || *flagORT != "" {
 		if *flagPromptTokens <= 0 {
@@ -1036,7 +1465,7 @@ func main() {
 		if *flagModel == "" {
 			fmt.Fprintf(os.Stderr, "WARNING: -teacher_forced=%q has no effect without -model\n", *flagTeacherForced)
 		} else {
-			for _, warn := range validateTeacherForced(teacherSaved, *flagTeacherForced, *flagPromptTokens, *flagGenTokens, *flagExample, *flagNum) {
+			for _, warn := range validateTeacherForced(teacherSaved, *flagTeacherForced, datasetName, *flagPromptTokens, *flagGenTokens, *flagExample, *flagNum) {
 				fmt.Fprintf(os.Stderr, "WARNING: %s\n", warn)
 			}
 		}
@@ -1046,11 +1475,22 @@ func main() {
 		fmt.Fprintf(os.Stderr, "WARNING: -save=%q has no effect without -model, -ollama, or -ort\n", *flagSave)
 	}
 
+	refDate := time.Now()
+	if teacherSaved != nil {
+		if d := teacherSaved.parsedDate(); !d.IsZero() {
+			refDate = d
+		}
+	}
+
 	var runner *generatorRunner
 	var profSession *commandline.ProfileSession
 	if *flagModel != "" {
+		teacherDraftBlock := 0
+		if teacherSaved != nil {
+			teacherDraftBlock = teacherSaved.Flags.DraftBlock
+		}
 		var err error
-		runner, err = newGeneratorRunner(*flagModel)
+		runner, err = newGeneratorRunner(*flagModel, refDate, teacherDraftBlock)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "\n%v\n", err)
 			os.Exit(1)
@@ -1071,7 +1511,7 @@ func main() {
 	var ollama *ollamaRunner
 	if *flagOllama != "" {
 		var err error
-		ollama, err = newOllamaRunner(*flagOllamaHost, *flagOllama)
+		ollama, err = newOllamaRunner(*flagOllamaHost, *flagOllama, *flagOllamaRaw, refDate, runner)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "\n%v\n", err)
 			os.Exit(1)
@@ -1084,7 +1524,7 @@ func main() {
 	var ortRun *ortRunner
 	if *flagORT != "" {
 		var err error
-		ortRun, err = newORTRunner(*flagORT, *flagORTEP, *flagORTLib)
+		ortRun, err = newORTRunner(*flagORT, *flagORTEP, *flagORTLib, refDate)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "\n%v\n", err)
 			os.Exit(1)
@@ -1104,9 +1544,13 @@ func main() {
 		} else if teacherSaved.Flags.Model != "" {
 			refDesc = fmt.Sprintf("model=%q", teacherSaved.Flags.Model)
 		}
-		fmt.Printf("- Teacher-forced reference: %q (%d examples, %s, prompt_tokens=%d, gen_tokens=%d)\n\n",
+		draftDesc := ""
+		if teacherSaved.Flags.DraftBlock >= 2 {
+			draftDesc = fmt.Sprintf(", draft_block=%d", teacherSaved.Flags.DraftBlock)
+		}
+		fmt.Printf("- Teacher-forced reference: %q (%d examples, %s, prompt_tokens=%d, gen_tokens=%d%s)\n\n",
 			*flagTeacherForced, len(teacherSaved.Examples), refDesc,
-			teacherSaved.Flags.PromptTokens, teacherSaved.Flags.GenTokens)
+			teacherSaved.Flags.PromptTokens, teacherSaved.Flags.GenTokens, draftDesc)
 	}
 
 	var savedOut *savedBenchmark
@@ -1114,6 +1558,8 @@ func main() {
 		flags := savedFlags{
 			Num:           *flagNum,
 			Example:       *flagExample,
+			Warmup:        *flagWarmup,
+			Dataset:       datasetName,
 			Model:         *flagModel,
 			Ollama:        *flagOllama,
 			ORT:           *flagORT,
@@ -1126,10 +1572,26 @@ func main() {
 		}
 		if runner != nil {
 			flags.Backend = runner.backend.Description()
+			flags.SystemPrompt = runner.systemPrompt
+			flags.Draft = runner.draftName
+			if runner.drafter != nil {
+				flags.DraftBlock = runner.drafter.BlockSize()
+			}
+		} else if ortRun != nil {
+			flags.SystemPrompt = ortRun.systemPrompt
+		} else if ollama != nil && ollama.raw {
+			flags.SystemPrompt = ollama.systemPrompt
+		} else if *flagSystemPrompt != "#auto" {
+			flags.SystemPrompt = *flagSystemPrompt
 		}
 		if ollama != nil {
 			flags.OllamaHost = ollama.client.BaseURL()
 			flags.OllamaVersion = ollama.version
+			flags.OllamaRunner = ollama.runner
+			flags.OllamaRaw = ollama.raw
+			if flags.DraftBlock == 0 && ollama.draftBlock >= 2 {
+				flags.DraftBlock = ollama.draftBlock
+			}
 		}
 		if ortRun != nil {
 			flags.ORTEP = ortRun.ep
@@ -1142,42 +1604,39 @@ func main() {
 		}
 	}
 
-	ds := datasets.New(dolly.ID)
+	examplesIter, err := iterDatasetExamples(datasetName)
+	if err != nil {
+		klog.Fatalf("Failed to open dataset %q: %+v", datasetName, err)
+	}
 	recordIdx := 0
 	count := 0
-	var firstPromptTokens, firstGenTokens, firstDecodeTokens int
-	var firstTTFT, firstDecodeTime, firstDecodeCPUTime, firstTime time.Duration
-	var warmPromptTokens, warmGenTokens, warmDecodeTokens int
-	var warmTTFT, warmDecodeTime, warmDecodeCPUTime, warmTime time.Duration
+	type gomlxTotals struct {
+		promptTokens, genTokens, decodeTokens     int
+		draftSteps, draftProposed, draftAccepted  int
+		draftPosAccepted                          []int
+		ttft, decodeTime, decodeCPUTime, totalTime time.Duration
+	}
+	type ollamaTotals struct {
+		promptTokens, genTokens int
+		prefillTime, decodeTime, wallTime time.Duration
+	}
+	type ortTotals struct {
+		promptTokens, genTokens, decodeTokens int
+		prefillTime, decodeTime, decodeCPUTime, wallTime time.Duration
+	}
+	var allGoMLX, warmGoMLX gomlxTotals
 	var totalCompileTime time.Duration
 	var totalCompileCount int
-	var firstOllamaPromptTokens, firstOllamaGenTokens int
-	var firstOllamaPrefillTime, firstOllamaDecodeTime, firstOllamaWallTime time.Duration
-	var warmOllamaPromptTokens, warmOllamaGenTokens int
-	var warmOllamaPrefillTime, warmOllamaDecodeTime, warmOllamaWallTime time.Duration
-	var firstORTPromptTokens, firstORTGenTokens, firstORTDecodeTokens int
-	var firstORTPrefillTime, firstORTDecodeTime, firstORTDecodeCPUTime, firstORTWallTime time.Duration
-	var warmORTPromptTokens, warmORTGenTokens, warmORTDecodeTokens int
-	var warmORTPrefillTime, warmORTDecodeTime, warmORTDecodeCPUTime, warmORTWallTime time.Duration
+	var allOllama, warmOllama ollamaTotals
+	var allORT, warmORT ortTotals
 	var exactMatches int
 
 	// Teacher-forced tracking & saved baseline accumulation.
 	var teacherCompared, teacherExactMatches, teacherMatchedTokens, teacherTotalTokens int
-	var savedOllamaCount int
-	var firstSavedOllamaPrompt, firstSavedOllamaGen int
-	var firstSavedOllamaPrefill, firstSavedOllamaDecode, firstSavedOllamaWall time.Duration
-	var warmSavedOllamaPrompt, warmSavedOllamaGen int
-	var warmSavedOllamaPrefill, warmSavedOllamaDecode, warmSavedOllamaWall time.Duration
-	var savedORTCount int
-	var firstSavedORTPrompt, firstSavedORTGen, firstSavedORTDecodeToks int
-	var firstSavedORTPrefill, firstSavedORTDecode, firstSavedORTWall time.Duration
-	var warmSavedORTPrompt, warmSavedORTGen, warmSavedORTDecodeToks int
-	var warmSavedORTPrefill, warmSavedORTDecode, warmSavedORTWall time.Duration
-	var savedGoMLXCount int
-	var firstSavedGoMLXPrompt, firstSavedGoMLXGen, firstSavedGoMLXDecodeToks int
-	var firstSavedGoMLXTTFT, firstSavedGoMLXDecode, firstSavedGoMLXTotal time.Duration
-	var warmSavedGoMLXPrompt, warmSavedGoMLXGen, warmSavedGoMLXDecodeToks int
-	var warmSavedGoMLXTTFT, warmSavedGoMLXDecode, warmSavedGoMLXTotal time.Duration
+	var savedOllamaCount, savedORTCount, savedGoMLXCount int
+	var allSavedOllama, warmSavedOllama ollamaTotals
+	var allSavedORT, warmSavedORT ortTotals
+	var allSavedGoMLX, warmSavedGoMLX gomlxTotals
 
 	if *flagCPUProf != "" {
 		f, err := os.Create(*flagCPUProf)
@@ -1191,7 +1650,7 @@ func main() {
 		defer pprof.StopCPUProfile()
 	}
 
-	for record, err := range datasets.IterParquetFromDataset[dolly.Record](ds, dolly.Config, dolly.TrainSplit) {
+	for record, err := range examplesIter {
 		if err != nil {
 			klog.Fatalf("Failed to read record: %+v", err)
 		}
@@ -1205,11 +1664,11 @@ func main() {
 		count++
 		if !*flagQuiet {
 			fmt.Printf("=== Example #%d [%s] ===\n", recordIdx, record.Category)
-			fmt.Printf("Instruction:\n%s\n", strings.TrimSpace(record.Instruction))
-			if ctx := strings.TrimSpace(record.Context); ctx != "" {
-				fmt.Printf("\nContext:\n%s\n", ctx)
+			fmt.Printf("Instruction:\n%s\n", record.Instruction)
+			if record.Context != "" {
+				fmt.Printf("\n%s:\n%s\n", record.ContextLabel, record.Context)
 			}
-			fmt.Printf("\nReference Response:\n%s\n", strings.TrimSpace(record.Response))
+			fmt.Printf("\n%s:\n%s\n", record.ReferenceLabel, record.Reference)
 		} else if runner != nil || ollama != nil || ortRun != nil {
 			if *flagNum > 0 {
 				fmt.Printf("\r- Generating example %d/%d...%s", count, *flagNum, humanize.EraseToEndOfLine)
@@ -1247,22 +1706,29 @@ func main() {
 			totalCompileCount += res.compileCount
 			gomlxText = res.text
 			decodeToks := max(res.genTokens-1, 0)
-			if count == 1 {
-				firstPromptTokens = res.promptTokens
-				firstGenTokens = res.genTokens
-				firstDecodeTokens = decodeToks
-				firstTTFT = res.ttft
-				firstDecodeTime = res.decodeTime
-				firstDecodeCPUTime = res.decodeCPUTime
-				firstTime = res.totalTime
-			} else {
-				warmPromptTokens += res.promptTokens
-				warmGenTokens += res.genTokens
-				warmDecodeTokens += decodeToks
-				warmTTFT += res.ttft
-				warmDecodeTime += res.decodeTime
-				warmDecodeCPUTime += res.decodeCPUTime
-				warmTime += res.totalTime
+			addGoMLX := func(dst *gomlxTotals) {
+				dst.promptTokens += res.promptTokens
+				dst.genTokens += res.genTokens
+				dst.decodeTokens += decodeToks
+				dst.draftSteps += res.draftSteps
+				dst.draftProposed += res.draftProposed
+				dst.draftAccepted += res.draftAccepted
+				if len(res.draftPosAccepted) > len(dst.draftPosAccepted) {
+					grown := make([]int, len(res.draftPosAccepted))
+					copy(grown, dst.draftPosAccepted)
+					dst.draftPosAccepted = grown
+				}
+				for i, c := range res.draftPosAccepted {
+					dst.draftPosAccepted[i] += c
+				}
+				dst.ttft += res.ttft
+				dst.decodeTime += res.decodeTime
+				dst.decodeCPUTime += res.decodeCPUTime
+				dst.totalTime += res.totalTime
+			}
+			addGoMLX(&allGoMLX)
+			if count > *flagWarmup {
+				addGoMLX(&warmGoMLX)
 			}
 
 			var prefillTPS, decodeTPS, cpuCores float64
@@ -1290,18 +1756,16 @@ func main() {
 					prefillDur := durationFromSec(savedEx.Ollama.PrefillDurationSec)
 					decodeDur := durationFromSec(savedEx.Ollama.DecodeDurationSec)
 					wallDur := durationFromSec(savedEx.Ollama.WallDurationSec)
-					if count == 1 {
-						firstSavedOllamaPrompt = savedEx.Ollama.PromptTokens
-						firstSavedOllamaGen = savedEx.Ollama.GenTokens
-						firstSavedOllamaPrefill = prefillDur
-						firstSavedOllamaDecode = decodeDur
-						firstSavedOllamaWall = wallDur
-					} else {
-						warmSavedOllamaPrompt += savedEx.Ollama.PromptTokens
-						warmSavedOllamaGen += savedEx.Ollama.GenTokens
-						warmSavedOllamaPrefill += prefillDur
-						warmSavedOllamaDecode += decodeDur
-						warmSavedOllamaWall += wallDur
+					add := func(dst *ollamaTotals) {
+						dst.promptTokens += savedEx.Ollama.PromptTokens
+						dst.genTokens += savedEx.Ollama.GenTokens
+						dst.prefillTime += prefillDur
+						dst.decodeTime += decodeDur
+						dst.wallTime += wallDur
+					}
+					add(&allSavedOllama)
+					if count > *flagWarmup {
+						add(&warmSavedOllama)
 					}
 				} else if savedEx.ORT != nil {
 					savedORTCount++
@@ -1309,20 +1773,17 @@ func main() {
 					decodeDur := durationFromSec(savedEx.ORT.DecodeDurationSec)
 					wallDur := durationFromSec(savedEx.ORT.WallDurationSec)
 					sDecToks := max(savedEx.ORT.GenTokens-1, 0)
-					if count == 1 {
-						firstSavedORTPrompt = savedEx.ORT.PromptTokens
-						firstSavedORTGen = savedEx.ORT.GenTokens
-						firstSavedORTDecodeToks = sDecToks
-						firstSavedORTPrefill = prefillDur
-						firstSavedORTDecode = decodeDur
-						firstSavedORTWall = wallDur
-					} else {
-						warmSavedORTPrompt += savedEx.ORT.PromptTokens
-						warmSavedORTGen += savedEx.ORT.GenTokens
-						warmSavedORTDecodeToks += sDecToks
-						warmSavedORTPrefill += prefillDur
-						warmSavedORTDecode += decodeDur
-						warmSavedORTWall += wallDur
+					add := func(dst *ortTotals) {
+						dst.promptTokens += savedEx.ORT.PromptTokens
+						dst.genTokens += savedEx.ORT.GenTokens
+						dst.decodeTokens += sDecToks
+						dst.prefillTime += prefillDur
+						dst.decodeTime += decodeDur
+						dst.wallTime += wallDur
+					}
+					add(&allSavedORT)
+					if count > *flagWarmup {
+						add(&warmSavedORT)
 					}
 				} else if savedEx.GoMLX != nil {
 					savedGoMLXCount++
@@ -1330,20 +1791,17 @@ func main() {
 					decodeDur := durationFromSec(savedEx.GoMLX.DecodeDurationSec)
 					totalDur := durationFromSec(savedEx.GoMLX.TotalDurationSec)
 					sDecToks := max(savedEx.GoMLX.GenTokens-1, 0)
-					if count == 1 {
-						firstSavedGoMLXPrompt = savedEx.GoMLX.PromptTokens
-						firstSavedGoMLXGen = savedEx.GoMLX.GenTokens
-						firstSavedGoMLXDecodeToks = sDecToks
-						firstSavedGoMLXTTFT = ttftDur
-						firstSavedGoMLXDecode = decodeDur
-						firstSavedGoMLXTotal = totalDur
-					} else {
-						warmSavedGoMLXPrompt += savedEx.GoMLX.PromptTokens
-						warmSavedGoMLXGen += savedEx.GoMLX.GenTokens
-						warmSavedGoMLXDecodeToks += sDecToks
-						warmSavedGoMLXTTFT += ttftDur
-						warmSavedGoMLXDecode += decodeDur
-						warmSavedGoMLXTotal += totalDur
+					add := func(dst *gomlxTotals) {
+						dst.promptTokens += savedEx.GoMLX.PromptTokens
+						dst.genTokens += savedEx.GoMLX.GenTokens
+						dst.decodeTokens += sDecToks
+						dst.ttft += ttftDur
+						dst.decodeTime += decodeDur
+						dst.totalTime += totalDur
+					}
+					add(&allSavedGoMLX)
+					if count > *flagWarmup {
+						add(&warmSavedGoMLX)
 					}
 				}
 			}
@@ -1367,6 +1825,9 @@ func main() {
 					TotalDurationSec:   res.totalTime.Seconds(),
 					CompileDurationSec: res.compileTime.Seconds(),
 					CompileCount:       res.compileCount,
+					DraftSteps:         res.draftSteps,
+					DraftProposed:      res.draftProposed,
+					DraftAccepted:      res.draftAccepted,
 				}
 				if res.rawText != res.text {
 					run.RawResponse = res.rawText
@@ -1396,13 +1857,22 @@ func main() {
 				if res.compileCount > 0 {
 					compileDesc = fmt.Sprintf(", compile=%s (%d)", humanize.Duration(res.compileTime), res.compileCount)
 				}
-				fmt.Printf("\n[GoMLX Stats: prompt=%s, gen=%d tok, TTFT=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), total=%s%s, MaxRSS=%s]\n",
+				draftDesc := ""
+				if res.draftSteps > 0 {
+					accPct := 0.0
+					if res.draftProposed > 0 {
+						accPct = 100.0 * float64(res.draftAccepted) / float64(res.draftProposed)
+					}
+					meanLen := float64(res.draftAccepted+res.draftSteps) / float64(res.draftSteps)
+					draftDesc = fmt.Sprintf(", draft=%.2f tok/step (%.1f%% acc, %d steps)", meanLen, accPct, res.draftSteps)
+				}
+				fmt.Printf("\n[GoMLX Stats: prompt=%s, gen=%d tok, TTFT=%s (%.2f tok/s), decode=%s (%.2f tok/s, CPUTime/tok=%s, avg_cores=%.2f), total=%s%s%s, MaxRSS=%s]\n",
 					promptDesc, res.genTokens,
 					humanize.Duration(res.ttft), prefillTPS,
 					humanize.Duration(res.decodeTime), decodeTPS,
 					humanize.Duration(cpuPerTok), cpuCores,
 					humanize.Duration(res.totalTime),
-					compileDesc,
+					compileDesc, draftDesc,
 					humanize.Bytes(support.MaxRSS()))
 
 				if res.teacherForced {
@@ -1451,18 +1921,16 @@ func main() {
 				klog.Fatalf("Failed to generate with Ollama for example #%d: %+v", recordIdx, err)
 			}
 			ollamaText = strings.TrimSpace(ores.Response)
-			if count == 1 {
-				firstOllamaPromptTokens = ores.PromptEvalCount
-				firstOllamaGenTokens = ores.EvalCount
-				firstOllamaPrefillTime = ores.PromptEvalDuration
-				firstOllamaDecodeTime = ores.EvalDuration
-				firstOllamaWallTime = ores.WallDuration
-			} else {
-				warmOllamaPromptTokens += ores.PromptEvalCount
-				warmOllamaGenTokens += ores.EvalCount
-				warmOllamaPrefillTime += ores.PromptEvalDuration
-				warmOllamaDecodeTime += ores.EvalDuration
-				warmOllamaWallTime += ores.WallDuration
+			addOllama := func(dst *ollamaTotals) {
+				dst.promptTokens += ores.PromptEvalCount
+				dst.genTokens += ores.EvalCount
+				dst.prefillTime += ores.PromptEvalDuration
+				dst.decodeTime += ores.EvalDuration
+				dst.wallTime += ores.WallDuration
+			}
+			addOllama(&allOllama)
+			if count > *flagWarmup {
+				addOllama(&warmOllama)
 			}
 
 			if savedExOut != nil {
@@ -1506,22 +1974,18 @@ func main() {
 			}
 			ortText = ores.text
 			decodeToks := max(ores.genTokens-1, 0)
-			if count == 1 {
-				firstORTPromptTokens = ores.promptTokens
-				firstORTGenTokens = ores.genTokens
-				firstORTDecodeTokens = decodeToks
-				firstORTPrefillTime = ores.ttft
-				firstORTDecodeTime = ores.decodeTime
-				firstORTDecodeCPUTime = ores.decodeCPUTime
-				firstORTWallTime = ores.totalTime
-			} else {
-				warmORTPromptTokens += ores.promptTokens
-				warmORTGenTokens += ores.genTokens
-				warmORTDecodeTokens += decodeToks
-				warmORTPrefillTime += ores.ttft
-				warmORTDecodeTime += ores.decodeTime
-				warmORTDecodeCPUTime += ores.decodeCPUTime
-				warmORTWallTime += ores.totalTime
+			addORT := func(dst *ortTotals) {
+				dst.promptTokens += ores.promptTokens
+				dst.genTokens += ores.genTokens
+				dst.decodeTokens += decodeToks
+				dst.prefillTime += ores.ttft
+				dst.decodeTime += ores.decodeTime
+				dst.decodeCPUTime += ores.decodeCPUTime
+				dst.wallTime += ores.totalTime
+			}
+			addORT(&allORT)
+			if count > *flagWarmup {
+				addORT(&warmORT)
 			}
 
 			var prefillTPS, decodeTPS, cpuCores float64
@@ -1602,35 +2066,37 @@ func main() {
 		if *flagQuiet && count > 0 {
 			fmt.Printf("\r%s", humanize.EraseToEndOfLine)
 		}
-		// When multiple examples ran, report warm averages skipping example #1 (cold compile/pre-pack/warmup).
-		sumPromptTokens, sumGenTokens, sumDecodeTokens := warmPromptTokens, warmGenTokens, warmDecodeTokens
-		sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime := warmTTFT, warmDecodeTime, warmDecodeCPUTime, warmTime
-		sumOllamaPromptTokens, sumOllamaGenTokens := warmOllamaPromptTokens, warmOllamaGenTokens
-		sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime := warmOllamaPrefillTime, warmOllamaDecodeTime, warmOllamaWallTime
-		sumORTPromptTokens, sumORTGenTokens, sumORTDecodeTokens := warmORTPromptTokens, warmORTGenTokens, warmORTDecodeTokens
-		sumORTPrefillTime, sumORTDecodeTime, sumORTDecodeCPUTime, sumORTWallTime := warmORTPrefillTime, warmORTDecodeTime, warmORTDecodeCPUTime, warmORTWallTime
-		sumSavedOllamaPrompt, sumSavedOllamaGen := warmSavedOllamaPrompt, warmSavedOllamaGen
-		sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall := warmSavedOllamaPrefill, warmSavedOllamaDecode, warmSavedOllamaWall
-		sumSavedORTPrompt, sumSavedORTGen, sumSavedORTDecodeToks := warmSavedORTPrompt, warmSavedORTGen, warmSavedORTDecodeToks
-		sumSavedORTPrefill, sumSavedORTDecode, sumSavedORTWall := warmSavedORTPrefill, warmSavedORTDecode, warmSavedORTWall
-		sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks := warmSavedGoMLXPrompt, warmSavedGoMLXGen, warmSavedGoMLXDecodeToks
-		sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal := warmSavedGoMLXTTFT, warmSavedGoMLXDecode, warmSavedGoMLXTotal
-		warmExamples := max(count-1, 0)
-		if count == 1 {
-			sumPromptTokens, sumGenTokens, sumDecodeTokens = firstPromptTokens, firstGenTokens, firstDecodeTokens
-			sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime = firstTTFT, firstDecodeTime, firstDecodeCPUTime, firstTime
-			sumOllamaPromptTokens, sumOllamaGenTokens = firstOllamaPromptTokens, firstOllamaGenTokens
-			sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime = firstOllamaPrefillTime, firstOllamaDecodeTime, firstOllamaWallTime
-			sumORTPromptTokens, sumORTGenTokens, sumORTDecodeTokens = firstORTPromptTokens, firstORTGenTokens, firstORTDecodeTokens
-			sumORTPrefillTime, sumORTDecodeTime, sumORTDecodeCPUTime, sumORTWallTime = firstORTPrefillTime, firstORTDecodeTime, firstORTDecodeCPUTime, firstORTWallTime
-			sumSavedOllamaPrompt, sumSavedOllamaGen = firstSavedOllamaPrompt, firstSavedOllamaGen
-			sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall = firstSavedOllamaPrefill, firstSavedOllamaDecode, firstSavedOllamaWall
-			sumSavedORTPrompt, sumSavedORTGen, sumSavedORTDecodeToks = firstSavedORTPrompt, firstSavedORTGen, firstSavedORTDecodeToks
-			sumSavedORTPrefill, sumSavedORTDecode, sumSavedORTWall = firstSavedORTPrefill, firstSavedORTDecode, firstSavedORTWall
-			sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks = firstSavedGoMLXPrompt, firstSavedGoMLXGen, firstSavedGoMLXDecodeToks
-			sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal = firstSavedGoMLXTTFT, firstSavedGoMLXDecode, firstSavedGoMLXTotal
-			warmExamples = 1
+		// Report warm averages skipping the first -warmup examples (when more than -warmup examples ran).
+		sumGoMLX := warmGoMLX
+		sumOllama := warmOllama
+		sumORT := warmORT
+		sumSavedOllama := warmSavedOllama
+		sumSavedORT := warmSavedORT
+		sumSavedGoMLX := warmSavedGoMLX
+		skippedWarmup := *flagWarmup
+		warmExamples := count - skippedWarmup
+		if count <= *flagWarmup {
+			sumGoMLX = allGoMLX
+			sumOllama = allOllama
+			sumORT = allORT
+			sumSavedOllama = allSavedOllama
+			sumSavedORT = allSavedORT
+			sumSavedGoMLX = allSavedGoMLX
+			skippedWarmup = 0
+			warmExamples = count
 		}
+		sumPromptTokens, sumGenTokens, sumDecodeTokens := sumGoMLX.promptTokens, sumGoMLX.genTokens, sumGoMLX.decodeTokens
+		sumTTFT, sumDecodeTime, sumDecodeCPUTime, sumTime := sumGoMLX.ttft, sumGoMLX.decodeTime, sumGoMLX.decodeCPUTime, sumGoMLX.totalTime
+		sumOllamaPromptTokens, sumOllamaGenTokens := sumOllama.promptTokens, sumOllama.genTokens
+		sumOllamaPrefillTime, sumOllamaDecodeTime, sumOllamaWallTime := sumOllama.prefillTime, sumOllama.decodeTime, sumOllama.wallTime
+		sumORTPromptTokens, sumORTGenTokens, sumORTDecodeTokens := sumORT.promptTokens, sumORT.genTokens, sumORT.decodeTokens
+		sumORTPrefillTime, sumORTDecodeTime, sumORTDecodeCPUTime, sumORTWallTime := sumORT.prefillTime, sumORT.decodeTime, sumORT.decodeCPUTime, sumORT.wallTime
+		sumSavedOllamaPrompt, sumSavedOllamaGen := sumSavedOllama.promptTokens, sumSavedOllama.genTokens
+		sumSavedOllamaPrefill, sumSavedOllamaDecode, sumSavedOllamaWall := sumSavedOllama.prefillTime, sumSavedOllama.decodeTime, sumSavedOllama.wallTime
+		sumSavedORTPrompt, sumSavedORTGen, sumSavedORTDecodeToks := sumSavedORT.promptTokens, sumSavedORT.genTokens, sumSavedORT.decodeTokens
+		sumSavedORTPrefill, sumSavedORTDecode, sumSavedORTWall := sumSavedORT.prefillTime, sumSavedORT.decodeTime, sumSavedORT.wallTime
+		sumSavedGoMLXPrompt, sumSavedGoMLXGen, sumSavedGoMLXDecodeToks := sumSavedGoMLX.promptTokens, sumSavedGoMLX.genTokens, sumSavedGoMLX.decodeTokens
+		sumSavedGoMLXTTFT, sumSavedGoMLXDecode, sumSavedGoMLXTotal := sumSavedGoMLX.ttft, sumSavedGoMLX.decodeTime, sumSavedGoMLX.totalTime
 
 		var summaryOut *savedSummary
 		if savedOut != nil {
@@ -1641,10 +2107,14 @@ func main() {
 			savedOut.Summary = summaryOut
 		}
 
-		if count > 1 {
-			fmt.Printf("=== Summary (%d warm examples, skipping #1) ===\n", count-1)
-		} else if count == 1 && (*flagQuiet || (runner != nil && (ollama != nil || ortRun != nil || teacherSaved != nil))) {
-			fmt.Printf("=== Summary (1 example) ===\n")
+		if skippedWarmup > 0 {
+			fmt.Printf("=== Summary (%d warm examples, skipping first %d) ===\n", warmExamples, skippedWarmup)
+		} else if count > 1 || (count == 1 && (*flagQuiet || (runner != nil && (ollama != nil || ortRun != nil || teacherSaved != nil)))) {
+			if count == 1 {
+				fmt.Printf("=== Summary (1 example) ===\n")
+			} else {
+				fmt.Printf("=== Summary (%d examples) ===\n", count)
+			}
 		}
 		if runner != nil {
 			var avgPrefillTPS, avgDecodeTPS, avgCPUCores float64
@@ -1673,6 +2143,9 @@ func main() {
 					TotalDurationSec:   sumTime.Seconds(),
 					CompileDurationSec: totalCompileTime.Seconds(),
 					CompileCount:       totalCompileCount,
+					DraftSteps:         sumGoMLX.draftSteps,
+					DraftProposed:      sumGoMLX.draftProposed,
+					DraftAccepted:      sumGoMLX.draftAccepted,
 					MaxRSSBytes:        maxRSS,
 				}
 			}
@@ -1683,6 +2156,24 @@ func main() {
 					humanize.Duration(sumDecodeTime), avgDecodeTPS,
 					humanize.Duration(avgCPUPerTok), avgCPUCores,
 					humanize.Duration(sumTime))
+			}
+			if sumGoMLX.draftSteps > 0 {
+				accPct := 0.0
+				if sumGoMLX.draftProposed > 0 {
+					accPct = 100.0 * float64(sumGoMLX.draftAccepted) / float64(sumGoMLX.draftProposed)
+				}
+				meanLen := float64(sumGoMLX.draftAccepted+sumGoMLX.draftSteps) / float64(sumGoMLX.draftSteps)
+				posSummary := ""
+				if len(sumGoMLX.draftPosAccepted) > 0 {
+					showN := min(len(sumGoMLX.draftPosAccepted), 6)
+					parts := make([]string, showN)
+					for i := range showN {
+						parts[i] = fmt.Sprintf("%.3f", float64(sumGoMLX.draftPosAccepted[i])/float64(sumGoMLX.draftSteps))
+					}
+					posSummary = fmt.Sprintf(", acc/pos=(%s)", strings.Join(parts, ", "))
+				}
+				fmt.Printf("GoMLX  - Draft: %.2f tok/step (%.1f%% accepted, %d/%d draft tokens across %d steps%s)\n",
+					meanLen, accPct, sumGoMLX.draftAccepted, sumGoMLX.draftProposed, sumGoMLX.draftSteps, posSummary)
 			}
 			if totalCompileCount > 0 {
 				fmt.Printf("GoMLX  - JIT Compile: %s (%d graph(s), discounted from timings)\n",

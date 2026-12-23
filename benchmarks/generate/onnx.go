@@ -562,7 +562,7 @@ func (s *onnxModelState) buildDecodeGraph(scope *model.Scope, inputs []*Node) []
 	return res
 }
 
-func newONNXGeneratorRunner(backend compute.Backend, repo *hub.Repo, modelRepo string) (*generatorRunner, error) {
+func newONNXGeneratorRunner(backend compute.Backend, repo *hub.Repo, modelRepo string, refDate time.Time) (*generatorRunner, error) {
 	fmt.Printf("- Loading ONNX model configurations... ")
 	start := time.Now()
 	genaiCfg, err := loadGenAIConfig(repo)
@@ -643,12 +643,16 @@ func newONNXGeneratorRunner(backend compute.Backend, repo *hub.Repo, modelRepo s
 		}
 	}
 
+	sysPrompt := resolveSystemPrompt(*flagSystemPrompt, refDate, func(opts tokenizers.DefaultSystemPromptOptions) (string, error) {
+		return tokenizers.DefaultSystemPrompt(repo, opts)
+	})
+
 	var prefixIDs, suffixIDs []int
-	if tmpl.prefix != "" {
-		prefixIDs = tokenizer.Encode(tmpl.prefix)
+	if fullPrefix := tmpl.fullPrefix(sysPrompt); fullPrefix != "" {
+		prefixIDs = tokenizer.Encode(fullPrefix)
 	}
 	if tmpl.suffix != "" {
-		suffixIDs = tokenizer.Encode(tmpl.suffix)
+		suffixIDs = encodeWithoutSpecialTokens(tokenizer, tmpl.suffix)
 	}
 
 	fmt.Println()
@@ -662,6 +666,7 @@ func newONNXGeneratorRunner(backend compute.Backend, repo *hub.Repo, modelRepo s
 		tokenizer:      tokenizer,
 		compiledShapes: make(map[string]bool),
 		template:       tmpl,
+		systemPrompt:   sysPrompt,
 		prefixIDs:      prefixIDs,
 		suffixIDs:      suffixIDs,
 		stopTokens:     stopTokens,

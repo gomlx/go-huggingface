@@ -2,7 +2,7 @@
 
 This directory is a standalone Go sub-module (`github.com/gomlx/go-huggingface/benchmarks`) containing end-to-end benchmark CLIs for `go-huggingface` models across GoMLX backends.
 
-It lives in its own `go.mod` so the benchmarks can depend on [`github.com/gomlx/onnx-gomlx`](https://github.com/gomlx/onnx-gomlx) (for benchmarking ONNX models alongside native SafeTensors and GGUF models) without introducing a circular or transitive dependency on `onnx-gomlx` in the root `github.com/gomlx/go-huggingface` module (including dataset packages like `examples/msmarco` and `examples/dolly`).
+It lives in its own `go.mod` so the benchmarks can depend on [`github.com/gomlx/onnx-gomlx`](https://github.com/gomlx/onnx-gomlx) (for benchmarking ONNX models alongside native SafeTensors and GGUF models) without introducing a circular or transitive dependency on `onnx-gomlx` in the root `github.com/gomlx/go-huggingface` module (including dataset packages like `datasets/msmarco`, `datasets/dolly`, `datasets/imagenet21k`, and `datasets/swebench`).
 
 Run commands from the `benchmarks/` directory (or from a workspace whose `go.work` includes `./benchmarks`):
 
@@ -23,9 +23,9 @@ go run ./embed -model=second-state/All-MiniLM-L6-v2-Embedding-GGUF:Q4_K_M -limit
 go run ./embed -model=KnightsAnalytics/all-MiniLM-L6-v2 -limit=1000 -warmup
 ```
 
-## [`generate/`](./generate) — LLM Text Generation Benchmark (Databricks Dolly 15k)
+## [`generate/`](./generate) — LLM Text Generation Benchmark (Databricks Dolly 15k / SWE-bench Verified)
 
-Downloads (and caches) the [Databricks Dolly 15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k) instruction-following dataset, prints sample records, and benchmarks autoregressive text generation (TTFT, prefill/decode tok/s, JIT compile time, `MaxRSS`) with GoMLX models (SafeTensors, GGUF, or ONNX GenAI models with `genai_config.json`) and/or a local Ollama server, including saved reference baselines (`generate/saved/`) and `-teacher_forced` evaluation.
+Downloads (and caches) either the [Databricks Dolly 15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k) (`-dataset=dolly`, default) or [SWE-bench Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified) (`-dataset=swebench`) dataset, prints sample records, and benchmarks autoregressive text generation (TTFT, prefill/decode tok/s, JIT compile time, `MaxRSS`) with GoMLX models (SafeTensors, GGUF, or ONNX GenAI models with `genai_config.json`) and/or a local Ollama server, including saved reference baselines (`generate/saved/`) and `-teacher_forced` evaluation.
 
 ```bash
 cd benchmarks
@@ -84,7 +84,7 @@ ssh galactica 'cd ~/Projects/gomlx/go-huggingface/benchmarks && echo "Hello over
 
 ## [`image_classification/`](./image_classification) — Image Classification Benchmark (ImageNet-21K)
 
-Streams images from [ImageNet-21K](https://huggingface.co/datasets/gmongaras/Imagenet21K) (`examples/ImageNet21K`), automatically decodes/interpolates/normalizes them in parallel via GoMLX datasets (`dataset.ParallelMapOnHost` + `dataset.Buffer`, with optional full RAM `-preload` and `-cache_dir` disk caching), runs SafeTensors (`models/image/classify`: ViT/DeiT, ResNet) or ONNX vision models, transfers `ArgMax` class IDs to host, and reports throughput (`img/s`, `ms/batch`, `ms/img`), JIT compile time, preload time, and `MaxRSS`.
+Streams images from [ImageNet-21K](https://huggingface.co/datasets/gmongaras/Imagenet21K) (`datasets/imagenet21k`), automatically decodes/interpolates/normalizes them in parallel via GoMLX datasets (`dataset.ParallelMapOnHost` + `dataset.Buffer`, with optional full RAM `-preload` and `-cache_dir` disk caching), runs SafeTensors (`models/image/classify`: ViT/DeiT, ResNet) or ONNX vision models, transfers `ArgMax` class IDs to host, and reports throughput (`img/s`, `ms/batch`, `ms/img`), JIT compile time, preload time, and `MaxRSS`.
 
 ```bash
 cd benchmarks

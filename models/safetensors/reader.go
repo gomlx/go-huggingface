@@ -85,6 +85,44 @@ func (sr *TensorReader) Close() error {
 	return err2
 }
 
+// ReadTensorRawBytes returns the metadata and raw data bytes for tensorName directly from the
+// underlying mmap or file without requiring a GoMLX DType mapping (useful for quantized scale
+// dtypes such as F8_E4M3 that are decoded on the host during loading).
+func (sr *TensorReader) ReadTensorRawBytes(tensorName string) (*TensorMetadata, []byte, error) {
+	meta, ok := sr.Header.Tensors[tensorName]
+	if !ok {
+		return nil, nil, errors.Errorf("tensor %q not found in safetensors header", tensorName)
+	}
+	dataSize := sr.fileSize
+	if sr.mmapBuf != nil {
+		dataSize = int64(len(sr.mmapBuf))
+	}
+	start, end := meta.DataOffsets[0], meta.DataOffsets[1]
+	dataSectionSize := dataSize - sr.dataOffset
+	if start < 0 || end < start || end > dataSectionSize {
+		return nil, nil, errors.Errorf("tensor %q data offsets [%d:%d] out of range for %d-byte data section", tensorName, start, end, dataSectionSize)
+	}
+	nBytes := end - start
+	if nBytes > maxAllocBytes() {
+		return nil, nil, errors.Errorf("tensor %q byte size %d exceeds limit %d", tensorName, nBytes, maxAllocBytes())
+	}
+	tensorOffset := sr.dataOffset + start
+	if sr.mmapBuf != nil {
+		return meta, sr.mmapBuf[tensorOffset : tensorOffset+nBytes], nil
+	}
+	buf := make([]byte, nBytes)
+	if nBytes > 0 {
+		n, err := sr.file.ReadAt(buf, tensorOffset)
+		if err != nil && err != io.EOF {
+			return nil, nil, errors.Wrapf(err, "failed to read raw bytes for tensor %q", tensorName)
+		}
+		if int64(n) != nBytes {
+			return nil, nil, errors.Errorf("short read for tensor %q: got %d bytes, expected %d", tensorName, n, nBytes)
+		}
+	}
+	return meta, buf, nil
+}
+
 // resolveTensorRange validates a tensor's shape, byte size, and data_offsets against
 // the file's data section [dataOffset, dataSize] without integer overflow.
 func resolveTensorRange(meta *TensorMetadata, dataOffset, dataSize int64) (shape shapes.Shape, tensorOffset, tensorEnd int64, err error) {

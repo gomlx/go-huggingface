@@ -177,6 +177,22 @@ func NewFromGGUF(config *api.Config, params GGUFTokenizerParams) (*Tokenizer, er
 		useRegexFalse := false
 		preKind := strings.ToLower(strings.TrimSpace(params.Pre))
 		switch preKind {
+		case "inkling2":
+			tj.PreTokenizer = &PreTokenizer{
+				Type: "Sequence",
+				PreTokenizers: []PreTokenizer{
+					{
+						Type:     "Split",
+						Pattern:  &Pattern{Regex: `[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+`},
+						Behavior: "Isolated",
+					},
+					{
+						Type:           "ByteLevel",
+						AddPrefixSpace: addSpacePrefix,
+						UseRegex:       &useRegexFalse,
+					},
+				},
+			}
 		case "qwen35":
 			tj.Normalizer = &Normalizer{Type: "NFC"}
 			tj.PreTokenizer = &PreTokenizer{

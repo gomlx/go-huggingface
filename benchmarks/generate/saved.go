@@ -7,30 +7,51 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // savedBenchmark is the JSON structure written by -save and read by -teacher_forced.
 type savedBenchmark struct {
-	CreatedAt string                `json:"created_at"`
+	CreatedAt string                `json:"created_at,omitempty"`
 	Flags     savedFlags            `json:"flags"`
 	Summary   *savedSummary         `json:"summary,omitempty"`
 	Examples  map[int]*savedExample `json:"examples"`
+}
+
+// parsedDate parses CreatedAt (RFC3339 or YYYY-MM-DD) into a time.Time, or returns the zero Time.
+func (s *savedBenchmark) parsedDate() time.Time {
+	if s == nil || strings.TrimSpace(s.CreatedAt) == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, strings.TrimSpace(s.CreatedAt)); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 // savedFlags records the CLI flags and runtime environment used to produce the saved file.
 type savedFlags struct {
 	Num           int    `json:"n"`
 	Example       int    `json:"ex"`
+	Warmup        int    `json:"warmup,omitempty"`
+	Dataset       string `json:"dataset,omitempty"`
 	Model         string `json:"model,omitempty"`
+	Draft         string `json:"draft,omitempty"`
+	DraftBlock    int    `json:"draft_block,omitempty"`
 	Ollama        string `json:"ollama,omitempty"`
 	OllamaHost    string `json:"ollama_host,omitempty"`
 	OllamaVersion string `json:"ollama_version,omitempty"`
+	OllamaRunner  string `json:"ollama_runner,omitempty"`
+	OllamaRaw     bool   `json:"ollama_raw,omitempty"`
 	ORT           string `json:"ort,omitempty"`
 	ORTEP         string `json:"ort_ep,omitempty"`
 	ORTVersion    string `json:"ort_version,omitempty"`
 	Backend       string `json:"backend,omitempty"`
 	PromptTokens  int    `json:"prompt_tokens"`
 	GenTokens     int    `json:"gen_tokens"`
+	SystemPrompt  string `json:"system_prompt,omitempty"`
 	DonateStore   bool   `json:"donate_store"`
 	MMap          bool   `json:"mmap"`
 	ForceF32      bool   `json:"force_f32"`
@@ -88,6 +109,9 @@ type savedGoMLXSummary struct {
 	TotalDurationSec   float64 `json:"total_duration_sec"`
 	CompileDurationSec float64 `json:"compile_duration_sec,omitempty"`
 	CompileCount       int     `json:"compile_count,omitempty"`
+	DraftSteps         int     `json:"draft_steps,omitempty"`
+	DraftProposed      int     `json:"draft_proposed,omitempty"`
+	DraftAccepted      int     `json:"draft_accepted,omitempty"`
 	MaxRSSBytes        int64   `json:"max_rss_bytes,omitempty"`
 }
 
@@ -146,6 +170,9 @@ type savedGoMLXRun struct {
 	TotalDurationSec   float64 `json:"total_duration_sec"`
 	CompileDurationSec float64 `json:"compile_duration_sec,omitempty"`
 	CompileCount       int     `json:"compile_count,omitempty"`
+	DraftSteps         int     `json:"draft_steps,omitempty"`
+	DraftProposed      int     `json:"draft_proposed,omitempty"`
+	DraftAccepted      int     `json:"draft_accepted,omitempty"`
 	TeacherMatchedToks int     `json:"teacher_matched_tokens,omitempty"`
 	TeacherTotalToks   int     `json:"teacher_total_tokens,omitempty"`
 	TeacherExactMatch  *bool   `json:"teacher_exact_match,omitempty"`
@@ -197,11 +224,20 @@ func loadBenchmark(path string) (*savedBenchmark, error) {
 }
 
 // validateTeacherForced checks whether the saved benchmark matches the current
-// generation flags (-prompt_tokens, -gen_tokens) and covers all examples requested
+// generation flags (-dataset, -prompt_tokens, -gen_tokens) and covers all examples requested
 // by -ex and -n, returning human-readable warning messages for any discrepancies.
-func validateTeacherForced(saved *savedBenchmark, path string, promptTokens, genTokens, startEx, numEx int) []string {
+func validateTeacherForced(saved *savedBenchmark, path, dataset string, promptTokens, genTokens, startEx, numEx int) []string {
 	var warnings []string
 
+	savedDataset := saved.Flags.Dataset
+	if savedDataset == "" {
+		savedDataset = datasetDolly
+	}
+	if dataset != "" && savedDataset != dataset {
+		warnings = append(warnings, fmt.Sprintf(
+			"-dataset=%q does not match saved file %q (-dataset=%q)",
+			dataset, path, savedDataset))
+	}
 	if saved.Flags.PromptTokens != promptTokens {
 		warnings = append(warnings, fmt.Sprintf(
 			"-prompt_tokens=%d does not match saved file %q (-prompt_tokens=%d)",

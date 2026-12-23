@@ -21,12 +21,13 @@ See examples and benchmarks:
 * [Benchmarks (`benchmarks/`)](https://github.com/gomlx/go-huggingface/tree/main/benchmarks):
   a dedicated Go sub-module (so benchmarks can also link [`onnx-gomlx`](https://github.com/gomlx/onnx-gomlx) without adding transitive dependencies to `go-huggingface`) containing:
   * [`benchmarks/embed`](https://github.com/gomlx/go-huggingface/tree/main/benchmarks/embed): a command-line benchmark and example for sentence embeddings over the MS MARCO dataset (supporting SafeTensors, GGUF, and ONNX models).
-  * [`benchmarks/generate`](https://github.com/gomlx/go-huggingface/tree/main/benchmarks/generate): a command-line benchmark and example for autoregressive LLM text generation over the Databricks Dolly 15k dataset (supporting GoMLX models, Ollama, and teacher-forced comparisons).
+  * [`benchmarks/generate`](https://github.com/gomlx/go-huggingface/tree/main/benchmarks/generate): a command-line benchmark and example for autoregressive LLM text generation over Databricks Dolly 15k (`-dataset=dolly`) or SWE-bench Verified (`-dataset=swebench`) (supporting GoMLX models, Ollama, ONNX Runtime, and teacher-forced comparisons).
   * [`benchmarks/tts`](https://github.com/gomlx/go-huggingface/tree/main/benchmarks/tts): a Text-to-Speech (TTS) speed benchmark (defaulting to the opening 3 paragraphs of *Alice's Adventures in Wonderland*) and interactive CLI speech synthesizer (`-output` WAV export and `-audio` direct speaker playback).
-* [MS MARCO dataset](https://github.com/gomlx/go-huggingface/tree/main/examples/msmarco):
-  a small library that provides easy access to this specific dataset, and serves as an example of how to access others.
-* [Databricks Dolly 15k dataset](https://github.com/gomlx/go-huggingface/tree/main/examples/dolly):
-  a small library with a pre-generated Go struct schema for the instruction-following dataset.
+* Pre-generated dataset schema packages under [`datasets/`](https://github.com/gomlx/go-huggingface/tree/main/datasets) *(note: example datasets previously under `examples/` have been moved under `/datasets/`; update imports from `github.com/gomlx/go-huggingface/examples/<name>` to `github.com/gomlx/go-huggingface/datasets/<name>`)*:
+  * [`datasets/msmarco`](https://github.com/gomlx/go-huggingface/tree/main/datasets/msmarco): MS MARCO ranking and retrieval dataset (`microsoft/ms_marco`).
+  * [`datasets/dolly`](https://github.com/gomlx/go-huggingface/tree/main/datasets/dolly): Databricks Dolly 15k instruction-following dataset (`databricks/databricks-dolly-15k`).
+  * [`datasets/imagenet21k`](https://github.com/gomlx/go-huggingface/tree/main/datasets/imagenet21k): ImageNet-21K image classification dataset (`gmongaras/Imagenet21K`).
+  * [`datasets/swebench`](https://github.com/gomlx/go-huggingface/tree/main/datasets/swebench): SWE-bench Verified software engineering issue dataset (`princeton-nlp/SWE-bench_Verified`).
 
 ### Models Known to Work
 

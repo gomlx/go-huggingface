@@ -17,6 +17,7 @@ import (
 var DefaultGGUFQuantPreference = []string{
 	"Q4_K_M",
 	"Q4_K_S",
+	"Q4_K",
 	"Q5_K_M",
 	"Q5_K_S",
 	"Q8_0",
@@ -47,11 +48,12 @@ func SelectGGUFFile(files []string) string {
 		return files[0]
 	}
 
-	// Exclude auxiliary vision projector files ("mmproj*") unless no other .gguf files exist.
+	// Exclude auxiliary vision projector ("mmproj*") and speculative drafter ("dflash*") files
+	// unless no other .gguf files exist.
 	candidates := make([]string, 0, len(files))
 	for _, f := range files {
 		base := strings.ToLower(filepath.Base(f))
-		if !strings.HasPrefix(base, "mmproj") {
+		if !strings.HasPrefix(base, "mmproj") && !strings.HasPrefix(base, "dflash") {
 			candidates = append(candidates, f)
 		}
 	}
@@ -89,10 +91,14 @@ func SelectGGUFFileForVariant(files []string, variant string) (string, error) {
 	}
 
 	wantMMProj := strings.Contains(strings.ToLower(variant), "mmproj")
+	wantDFlash := strings.Contains(strings.ToLower(variant), "dflash")
 	candidates := make([]string, 0, len(files))
 	for _, f := range files {
 		base := strings.ToLower(path.Base(filepath.ToSlash(f)))
 		if !wantMMProj && strings.HasPrefix(base, "mmproj") {
+			continue
+		}
+		if !wantDFlash && strings.HasPrefix(base, "dflash") {
 			continue
 		}
 		candidates = append(candidates, f)

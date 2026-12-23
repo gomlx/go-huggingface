@@ -145,12 +145,19 @@ func TestValidateTeacherForced(t *testing.T) {
 	}
 
 	t.Run("ExactMatchCovered", func(t *testing.T) {
-		warns := validateTeacherForced(saved, "ref.json", 1024, 512, 2, 3)
+		warns := validateTeacherForced(saved, "ref.json", datasetDolly, 1024, 512, 2, 3)
 		assert.Empty(t, warns)
 	})
 
+	t.Run("DatasetMismatch", func(t *testing.T) {
+		warns := validateTeacherForced(saved, "ref.json", datasetSWEBench, 1024, 512, 2, 3)
+		require.Len(t, warns, 1)
+		assert.Contains(t, warns[0], `-dataset="swebench"`)
+		assert.Contains(t, warns[0], `-dataset="dolly"`)
+	})
+
 	t.Run("PromptAndGenMismatch", func(t *testing.T) {
-		warns := validateTeacherForced(saved, "ref.json", 512, 128, 2, 3)
+		warns := validateTeacherForced(saved, "ref.json", datasetDolly, 512, 128, 2, 3)
 		require.Len(t, warns, 2)
 		assert.Contains(t, warns[0], "-prompt_tokens=512")
 		assert.Contains(t, warns[0], "-prompt_tokens=1024")
@@ -159,14 +166,14 @@ func TestValidateTeacherForced(t *testing.T) {
 	})
 
 	t.Run("MissingExamplesAndGaps", func(t *testing.T) {
-		warns := validateTeacherForced(saved, "ref.json", 1024, 512, 1, 7)
+		warns := validateTeacherForced(saved, "ref.json", datasetDolly, 1024, 512, 1, 7)
 		require.Len(t, warns, 1)
 		assert.Contains(t, warns[0], "3/7 requested examples")
 		assert.Contains(t, warns[0], "#1, #5, #7")
 	})
 
 	t.Run("UnboundedNum", func(t *testing.T) {
-		warns := validateTeacherForced(saved, "ref.json", 1024, 512, 1, 0)
+		warns := validateTeacherForced(saved, "ref.json", datasetDolly, 1024, 512, 1, 0)
 		require.Len(t, warns, 1)
 		assert.Contains(t, warns[0], "all remaining examples")
 		assert.Contains(t, warns[0], "4 examples (#2..#6)")

@@ -110,6 +110,8 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			arch = mltransformer.ArchitectureGemma
 		case "qwen3_5", "qwen3_5_text", "qwen35":
 			arch = mltransformer.ArchitectureQwen35
+		case "muse_glimmer", "muse_glimmer_text", "muse-glimmer":
+			arch = mltransformer.ArchitectureMuseGlimmer
 		default:
 			arch = mltransformer.ArchitectureGemma3
 		}
@@ -132,6 +134,33 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 		if m.Config.ModelType == "gemma4" || m.Config.ModelType == "gemma4_text" {
 			tm.WithRMSNormOffset(0.0)
 			tm.WithQueryKeyScale(1.0)
+		}
+		if arch == mltransformer.ArchitectureMuseGlimmer {
+			// Muse Glimmer uses scaleless RMSNorm on token embeddings (no sqrt(hidden_size) scaling),
+			// distinct post_norm_eps (default 1e-8) on post-attention/post-FFN sandwich norms,
+			// final RMSNorm without +1 offset, and final logit scaling before tanh softcapping.
+			postNormEps := m.Config.PostNormEps
+			if postNormEps == 0 {
+				postNormEps = 1e-8
+			}
+			tm.WithScalingOfTokenEmbeddings(false).
+				WithEmbedNormalization(layers.NormalizationRMSNorm).
+				WithEmbedNormScaleless(true).
+				WithPostNormEpsilon(postNormEps).
+				WithFinalNormOffset(0.0).
+				WithFinalLogitScale(m.Config.OutputMultiplier)
+			if m.isGGUF {
+				// llama.cpp GGUF conversion bakes +1 into sandwich norm weights and synthesizes
+				// attn_q_norm = qk_scale_factor (3.87) and attn_k_norm = 1.0.
+				tm.WithRMSNormOffset(0.0).
+					WithQKNormScaleless(false)
+			} else {
+				tm.WithRMSNormOffset(1.0).
+					WithQKNormScaleless(true)
+				if m.Config.QKScaleFactor > 0 && headDim > 0 {
+					tm.WithQueryKeyScale(m.Config.QKScaleFactor / math.Sqrt(float64(headDim)))
+				}
+			}
 		}
 		if arch == mltransformer.ArchitectureQwen35 {
 			if m.isGGUF {
@@ -226,7 +255,40 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			tm.WithLayerTypes(layerTypes)
 		}
 
-		if len(m.Config.RoPEParameters) > 0 {
+		if arch == mltransformer.ArchitectureMuseGlimmer {
+			// Muse Glimmer uses iRoPE: sliding_attention layers apply RoPE (interleaved in GGUF,
+			// NEOX split-half in HuggingFace safetensors), while full_attention layers use NoPE
+			// (no positional encoding). Leave default posEncoder nil and assign per-layer RoPE
+			// only to layers with non-zero theta.
+			swaTheta := m.Config.RoPELocalBaseFreq
+			if swaTheta == 0 {
+				swaTheta = ropeTheta
+			}
+			ropeCache := make(map[float64]*pos.RoPE)
+			getMuseRoPE := func(theta float64) *pos.RoPE {
+				if r, ok := ropeCache[theta]; ok {
+					return r
+				}
+				r := pos.NewRoPE(theta)
+				if m.isGGUF {
+					r.WithInterleaved(true)
+				}
+				ropeCache[theta] = r
+				return r
+			}
+			tm.WithPositionalEncoder(nil)
+			for i := range m.Config.NumHiddenLayers {
+				var theta float64
+				if i < len(m.Config.LayerRoPETheta) {
+					theta = m.Config.LayerRoPETheta[i]
+				} else if i < len(m.Config.LayerTypes) && m.Config.LayerTypes[i] == "sliding_attention" {
+					theta = swaTheta
+				}
+				if theta > 0 {
+					tm.WithLayerPositionalEncoder(i, getMuseRoPE(theta))
+				}
+			}
+		} else if len(m.Config.RoPEParameters) > 0 {
 			var fullRope, slidingRope *pos.RoPE
 			if fp, ok := m.Config.RoPEParameters["full_attention"]; ok && fp.RopeTheta > 0 {
 				fDim := m.Config.GlobalHeadDim
@@ -326,6 +388,8 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 		if normDType != dtypes.InvalidDType && normDType != modelDType {
 			tm.WithNormDType(normDType)
 		}
+	} else if m.dtypeOverride != dtypes.InvalidDType && m.dtypeOverride.IsFloat() {
+		tm.WithDType(m.dtypeOverride)
 	} else {
 		torchDtype := m.Config.TorchDtype
 		if torchDtype == "" {
@@ -344,9 +408,19 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 	if m.KVCache != nil {
 		tm.KVCache = m.KVCache
 	}
+	if m.kvCacheDType != dtypes.InvalidDType {
+		tm.WithKVCacheDType(m.kvCacheDType)
+	}
 	if m.Config.SlidingWindow > 0 && int(mltransformer.LocalLayer) < len(tm.KVCache.MaxSeqLenPerLayerType) {
-		if tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] > m.Config.SlidingWindow {
-			tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] = m.Config.SlidingWindow
+		localCap := m.Config.SlidingWindow + m.draftBlockSize
+		if tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] > localCap {
+			tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] = localCap
+		} else if m.draftBlockSize > 0 && tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] < localCap {
+			tm.KVCache.MaxSeqLenPerLayerType[int(mltransformer.LocalLayer)] = localCap
+		}
+		if int(mltransformer.LocalLayer) < len(tm.KVCache.MinSeqLenPerLayerType) &&
+			tm.KVCache.MinSeqLenPerLayerType[int(mltransformer.LocalLayer)] > localCap {
+			tm.KVCache.MinSeqLenPerLayerType[int(mltransformer.LocalLayer)] = localCap
 		}
 	}
 
@@ -418,4 +492,33 @@ func (m *Model) Forward(
 	}
 	logits, updatedCache = tm.Forward(tokenIds, opts)
 	return logits, updatedCache
+}
+
+// ForwardWithHiddenStates performs the forward pass of the model while also capturing and
+// concatenating the pre-FinalNormalization hidden states of the 0-based transformer layers
+// listed in captureLayers (used by hidden-state-conditioned speculative drafters such as DFlash2).
+//
+// onlyLastTokenLogits overrides Model.OnlyLastTokenLogits for this call so prefill can project
+// only the final token through lm_head while multi-token draft verification projects all block
+// positions.
+func (m *Model) ForwardWithHiddenStates(
+	scope *model.Scope,
+	tokenIds *graph.Node,
+	positionIds *graph.Node,
+	seqLen *graph.Node,
+	attentionMask *graph.Node,
+	cache mltransformer.KVCacheNodes,
+	captureLayers []int,
+	onlyLastTokenLogits bool,
+) (logits *graph.Node, capturedHidden *graph.Node, updatedCache mltransformer.KVCacheNodes) {
+	tm := m.CreateGoMLXModel(scope)
+	opts := mltransformer.CallOptions{
+		PositionIds:         positionIds,
+		Cache:               cache,
+		SeqLen:              seqLen,
+		AttentionMask:       attentionMask,
+		OnlyLastTokenLogits: onlyLastTokenLogits,
+		CaptureHiddenLayers: captureLayers,
+	}
+	return tm.ForwardWithHiddenStates(tokenIds, opts)
 }

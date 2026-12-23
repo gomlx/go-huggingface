@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support/humanize"
 	"github.com/gomlx/compute/support/xslices"
@@ -50,7 +51,10 @@ type Model struct {
 	parsedGGUF          *gguf.File
 	approximateGelu     *bool
 	forceFloat32        bool
+	dtypeOverride       dtypes.DType
+	kvCacheDType        dtypes.DType
 	onlyLastTokenLogits bool
+	draftBlockSize      int
 
 	tokenizer tokenizers.Tokenizer
 	KVCache   *mltransformer.KVCache
@@ -69,6 +73,37 @@ func (m *Model) ForceFloat32() bool {
 	return m.forceFloat32
 }
 
+// WithDType overrides the primary model computation / activation dtype (e.g., dtypes.BFloat16
+// or dtypes.Float16 for quantized GGUF checkpoints while keeping Float32 normalization parameters).
+// Passing dtypes.InvalidDType restores automatic dtype detection.
+// Note: WithForceFloat32(true) takes precedence over WithDType.
+func (m *Model) WithDType(dtype dtypes.DType) *Model {
+	m.dtypeOverride = dtype
+	return m
+}
+
+// DTypeOverride returns the explicitly configured computation dtype override (InvalidDType if automatic).
+func (m *Model) DTypeOverride() dtypes.DType {
+	return m.dtypeOverride
+}
+
+// WithKVCacheDType overrides the tensor dtype used for attention KV cache buffers
+// (e.g., dtypes.Float16 or dtypes.BFloat16 to halve KV cache VRAM and memory bandwidth while
+// keeping Float32 activations on quantized GGUF models). Passing dtypes.InvalidDType restores
+// the default behavior of matching the model's activation dtype.
+func (m *Model) WithKVCacheDType(dtype dtypes.DType) *Model {
+	m.kvCacheDType = dtype
+	if m.KVCache != nil {
+		m.KVCache.WithDType(dtype)
+	}
+	return m
+}
+
+// KVCacheDType returns the configured KV cache dtype override (InvalidDType if matching model dtype).
+func (m *Model) KVCacheDType() dtypes.DType {
+	return m.kvCacheDType
+}
+
 // WithOnlyLastTokenLogits configures Forward to slice the final hidden states to only the last
 // sequence position [batchSize, 1, hiddenSize] before projecting through the vocabulary head (lm_head).
 // This avoids computing unused logits for earlier prompt tokens during autoregressive prefill.
@@ -80,6 +115,23 @@ func (m *Model) WithOnlyLastTokenLogits(enabled bool) *Model {
 // OnlyLastTokenLogits returns whether Forward projects only the last token through lm_head.
 func (m *Model) OnlyLastTokenLogits() bool {
 	return m.onlyLastTokenLogits
+}
+
+// WithDraftBlockSize configures the speculative decoding block size (e.g. 16 for DFlash2)
+// so sliding-window (LocalLayer) KV caches allocate at least SlidingWindow + draftBlockSize
+// slots, preventing multi-token verification writes from overwriting valid tokens inside the
+// anchor's sliding window before attention runs.
+func (m *Model) WithDraftBlockSize(blockSize int) *Model {
+	if blockSize < 0 {
+		blockSize = 0
+	}
+	m.draftBlockSize = blockSize
+	return m
+}
+
+// DraftBlockSize returns the configured speculative decoding block size (0 if disabled).
+func (m *Model) DraftBlockSize() int {
+	return m.draftBlockSize
 }
 
 // WithMMap configures whether to use memory-mapped files (mmap) when reading tensors,
@@ -270,6 +322,7 @@ func (m *Model) detectCausalMask() bool {
 	// 3. Known decoder types:
 	switch modelType {
 	case "gemma", "gemma2", "gemma3", "gemma3_text", "gemma4", "gemma4_text",
+		"muse_glimmer", "muse_glimmer_text", "muse-glimmer",
 		"llama", "mistral", "qwen", "qwen2", "qwen3", "qwen3_5", "qwen3_5_text", "qwen35",
 		"gpt2", "gpt_neox", "opt", "phi", "phi3", "starcoder", "starcoder2", "falcon", "deepseek":
 		return true
@@ -316,6 +369,9 @@ func (m *Model) LoadStore(backend compute.Backend, store *model.Store) error {
 func (m *Model) LoadStoreFiltered(backend compute.Backend, store *model.Store, filterFn func(path string) bool) error {
 	if m.isGGUF {
 		return m.loadStoreGGUF(backend, store, filterFn)
+	}
+	if m.isNVFP4() {
+		return m.loadStoreNVFP4(backend, store, filterFn)
 	}
 	var totalParams int64
 	var totalBytes int64
@@ -644,6 +700,8 @@ func mapTensorName(safetensorsName string) (scopePath []string, varName string, 
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "value", "dense"}, "weights", true
 		case "o_proj.weight":
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "output", "dense"}, "weights", true
+		case "gate_proj.weight":
+			return []string{layerScope, "self_attn", "MultiHeadAttention", "gate", "dense"}, "weights", true
 		case "q_norm.weight":
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "query", "rms_norm"}, "scale", true
 		case "k_norm.weight":
@@ -712,6 +770,49 @@ func (m *Model) GetTokenizer() (tokenizers.Tokenizer, error) {
 		}
 	}
 	return m.tokenizer, err
+}
+
+// ChatTemplate returns the raw Jinja chat template string for the model.
+// It checks repository files ("chat_template.jinja", then "tokenizer_config.json") via
+// tokenizers.ReadChatTemplate, and falls back to the embedded "tokenizer.chat_template"
+// metadata key for self-contained GGUF models.
+//
+// Returns tokenizers.ErrNoChatTemplate if no chat template is available.
+func (m *Model) ChatTemplate() (string, error) {
+	if tmpl, err := tokenizers.ReadChatTemplate(m.Repo); err == nil {
+		return tmpl, nil
+	}
+	if m.isGGUF {
+		if err := m.ensureGGUFHeader(); err != nil {
+			return "", err
+		}
+		if m.parsedGGUF != nil {
+			if kv, ok := m.parsedGGUF.GetKeyValue("tokenizer.chat_template"); ok {
+				if tmpl := kv.String(); strings.TrimSpace(tmpl) != "" {
+					return tmpl, nil
+				}
+			}
+		}
+	}
+	return "", tokenizers.ErrNoChatTemplate
+}
+
+// DefaultSystemPrompt performs a best-effort extraction of the model's default system
+// prompt from its chat template (from "chat_template.jinja", "tokenizer_config.json",
+// or embedded GGUF "tokenizer.chat_template" metadata).
+//
+// Returns:
+//   - ("", tokenizers.ErrNoChatTemplate) if the model has no chat template.
+//   - ("", nil) if the template does not define a default system prompt.
+//   - (prompt, nil) if a default system prompt was extracted.
+//   - ("", tokenizers.ErrUnsupportedChatTemplate) if the template uses custom Jinja logic
+//     that cannot be safely interpreted.
+func (m *Model) DefaultSystemPrompt(opts ...tokenizers.DefaultSystemPromptOptions) (string, error) {
+	tmpl, err := m.ChatTemplate()
+	if err != nil {
+		return "", err
+	}
+	return tokenizers.ExtractDefaultSystemPrompt(tmpl, opts...)
 }
 
 // BuildPrompt builds the full sentence prompt, based on a promptName, an index to the
@@ -791,6 +892,9 @@ func (m *Model) GetTaskPrompt(taskCode string) string {
 func (m *Model) KVCacheConfig() *mltransformer.KVCache {
 	if m.KVCache == nil {
 		m.KVCache = defaultKVCache()
+	}
+	if m.kvCacheDType != dtypes.InvalidDType {
+		m.KVCache.WithDType(m.kvCacheDType)
 	}
 	return m.KVCache
 }

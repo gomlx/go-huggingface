@@ -35,16 +35,16 @@ for record, err := range datasets.IterParquetFromDataset[imagenet21k.Record](ds,
 
 ```bash
 # Fast offline unit test (no downloads):
-go test -short -v ./examples/ImageNet21K
+go test -short -v ./datasets/imagenet21k
 
 # Stream and decode the first 10 samples (downloads only the first shard, ~766 MB):
-go test -v ./examples/ImageNet21K -run TestBrowse
+go test -v ./datasets/imagenet21k -run TestBrowse
 ```
 
 ## Regenerating the Schema
 
 ```bash
-go generate ./examples/ImageNet21K
+go generate ./datasets/imagenet21k
 ```
 
 For more information see:

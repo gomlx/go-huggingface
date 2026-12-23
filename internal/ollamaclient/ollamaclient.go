@@ -78,9 +78,10 @@ type Options struct {
 	RepeatPenalty *float64 `json:"repeat_penalty,omitempty"`
 	NumCtx        *int     `json:"num_ctx,omitempty"`
 	NumBatch      *int     `json:"num_batch,omitempty"`
-	NumGPU        *int     `json:"num_gpu,omitempty"`
-	NumThread     *int     `json:"num_thread,omitempty"`
-	Stop          []string `json:"stop,omitempty"`
+	NumGPU          *int     `json:"num_gpu,omitempty"`
+	NumThread       *int     `json:"num_thread,omitempty"`
+	DraftNumPredict *int     `json:"draft_num_predict,omitempty"`
+	Stop            []string `json:"stop,omitempty"`
 }
 
 // GenerateRequest is the payload for POST /api/generate.
@@ -315,6 +316,54 @@ func (c *Client) GenerateStream(ctx context.Context, req *GenerateRequest, onChu
 	final.Thinking = fullThinking.String()
 	final.WallDuration = time.Since(start)
 	return &final, nil
+}
+
+// ShowTensor is a minimal tensor descriptor returned by POST /api/show with verbose=true.
+type ShowTensor struct {
+	Name string `json:"name"`
+}
+
+// ShowResponse is the subset of fields returned by POST /api/show.
+type ShowResponse struct {
+	Modelfile  string         `json:"modelfile"`
+	Parameters string         `json:"parameters"`
+	Template   string         `json:"template"`
+	Renderer   string         `json:"renderer"`
+	Parser     string         `json:"parser"`
+	Details    struct {
+		Runner string `json:"runner"`
+	} `json:"details"`
+	ModelInfo map[string]any `json:"model_info"`
+	Tensors   []ShowTensor   `json:"tensors"`
+}
+
+// Show fetches model metadata (template, renderer, runner, model_info, tensors) via POST /api/show.
+func (c *Client) Show(ctx context.Context, model string) (*ShowResponse, error) {
+	body, err := json.Marshal(struct {
+		Model   string `json:"model"`
+		Verbose bool   `json:"verbose"`
+	}{Model: model, Verbose: true})
+	if err != nil {
+		return nil, fmt.Errorf("ollamaclient: marshaling show request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/show", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("ollamaclient: creating show request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("ollamaclient: POST /api/show: %w", err)
+	}
+	defer resp.Body.Close()
+	if err := checkHTTPStatus(resp); err != nil {
+		return nil, err
+	}
+	var res ShowResponse
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return nil, fmt.Errorf("ollamaclient: decoding /api/show: %w", err)
+	}
+	return &res, nil
 }
 
 func checkHTTPStatus(resp *http.Response) error {

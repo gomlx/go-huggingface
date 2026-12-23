@@ -22,7 +22,7 @@ import (
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support/humanize"
 	hfdatasets "github.com/gomlx/go-huggingface/datasets"
-	imagenet21k "github.com/gomlx/go-huggingface/examples/ImageNet21K"
+	"github.com/gomlx/go-huggingface/datasets/imagenet21k"
 	"github.com/gomlx/go-huggingface/models/image/classify"
 	"github.com/gomlx/gomlx/core/tensors"
 	timages "github.com/gomlx/gomlx/core/tensors/images"

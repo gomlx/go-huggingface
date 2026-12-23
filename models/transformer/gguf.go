@@ -168,6 +168,45 @@ func (m *Model) applyGGUFMetadata(f *gguf.File) {
 	if m.Config.RoPETheta == 0 {
 		m.Config.RoPETheta = getFloat("rope.freq_base")
 	}
+	if m.Config.RoPELocalBaseFreq == 0 {
+		m.Config.RoPELocalBaseFreq = getFloat("rope.freq_base_swa")
+	}
+	if m.Config.SlidingWindow == 0 {
+		m.Config.SlidingWindow = getInt("attention.sliding_window")
+	}
+	if m.Config.FinalLogitSoftcapping == 0 {
+		m.Config.FinalLogitSoftcapping = getFloat("final_logit_softcapping")
+	}
+	if m.Config.OutputMultiplier == 0 {
+		m.Config.OutputMultiplier = getFloat("logit_scale")
+	}
+	if arch == "muse-glimmer" && m.Config.PostNormEps == 0 {
+		m.Config.PostNormEps = 1e-8
+	}
+	if len(m.Config.LayerTypes) == 0 && arch != "" {
+		if kv, ok := f.GetKeyValue(arch + ".attention.sliding_window_pattern"); ok {
+			if pattern, isBools := kv.Raw().([]bool); isBools && len(pattern) > 0 {
+				m.Config.LayerTypes = make([]string, len(pattern))
+				swaTheta := m.Config.RoPELocalBaseFreq
+				if swaTheta == 0 {
+					swaTheta = m.Config.RoPETheta
+				}
+				if arch == "muse-glimmer" && len(m.Config.LayerRoPETheta) == 0 {
+					m.Config.LayerRoPETheta = make([]float64, len(pattern))
+				}
+				for i, isSWA := range pattern {
+					if isSWA {
+						m.Config.LayerTypes[i] = "sliding_attention"
+						if i < len(m.Config.LayerRoPETheta) {
+							m.Config.LayerRoPETheta[i] = swaTheta
+						}
+					} else {
+						m.Config.LayerTypes[i] = "full_attention"
+					}
+				}
+			}
+		}
+	}
 	if m.Config.FullAttentionInterval == 0 {
 		m.Config.FullAttentionInterval = getInt("full_attention_interval")
 	}
@@ -290,14 +329,20 @@ func ggufFloatDType(t gguf.TensorType) (dtypes.DType, bool) {
 // ggufDTypes infers the primary model computation dtype and normalization parameter dtype
 // from the GGUF tensor headers.
 //
-// If ForceFloat32() is enabled or the GGUF contains any quantized tensors, both dtypes
-// default to Float32 (keeping quantized weights via QuantGGML and promoting small unquantized
-// F16/BF16 tensors such as position embeddings to Float32). For unquantized half-precision
-// GGUFs, the dominant 2D weight dtype becomes modelDType while normDType tracks the
-// normalization weights (often Float32 in llama.cpp F16/BF16 exports).
+// If ForceFloat32() is enabled, both dtypes are Float32. If WithDType() is set to a float
+// dtype (e.g. BFloat16 or Float16), modelDType uses that override while normDType tracks the
+// actual GGUF normalization tensor dtype (typically Float32 in llama.cpp exports). Otherwise,
+// quantized GGUFs default to (Float32, Float32), and unquantized half-precision GGUFs use
+// the dominant 2D weight dtype as modelDType while normDType tracks normalization weights.
 func (m *Model) ggufDTypes() (modelDType, normDType dtypes.DType) {
 	if m.forceFloat32 {
 		return dtypes.Float32, dtypes.Float32
+	}
+	if m.dtypeOverride != dtypes.InvalidDType && m.dtypeOverride.IsFloat() {
+		// Use the requested dtype for normalization weights as well so backends can run
+		// fused RMSNorm / LayerNorm and sandwich-norm fusions (which require gamma.DType == x.DType)
+		// while still accumulating internal normalization statistics in Float32.
+		return m.dtypeOverride, m.dtypeOverride
 	}
 	if err := m.ensureGGUFHeader(); err != nil || m.parsedGGUF == nil {
 		return dtypes.Float32, dtypes.Float32
@@ -432,7 +477,7 @@ func (m *Model) loadStoreGGUF(backend compute.Backend, store *model.Store, filte
 		// On linear-attention / Gated DeltaNet layers (e.g. Qwen3.5), blk.{N}.attn_qkv.weight is
 		// linear_attn/in_proj_qkv and must stay fused.
 		if layerNum, isWeight, isQKV := parseGGUFFusedQKV(info.Name); isQKV && !ggufIsLinearAttnLayer(m.parsedGGUF, layerNum) {
-			if err := loadSplitGGUFQKV(reader, backend, info, layerNum, isBert, isWeight, targetModelDType == dtypes.Float32, storeLoadedVar); err != nil {
+			if err := loadSplitGGUFQKV(reader, backend, info, layerNum, isBert, isWeight, targetModelDType, storeLoadedVar); err != nil {
 				return err
 			}
 			continue
@@ -469,12 +514,21 @@ func (m *Model) loadStoreGGUF(backend compute.Backend, store *model.Store, filte
 			return errors.WithMessagef(err, "failed loading GGUF tensor %q from %q", info.Name, m.ggufFile)
 		}
 		isNorm := varName == "gain" || varName == "offset" || varName == "scale"
-		needFloat32 := targetModelDType == dtypes.Float32 ||
-			hostTensor.DType() == dtypes.Float64 ||
-			(isNorm && targetNormDType == dtypes.Float32) ||
-			varName == "A_log"
+		desiredDType := targetModelDType
+		if varName == "A_log" {
+			desiredDType = dtypes.Float32
+		} else if isNorm {
+			desiredDType = targetNormDType
+		}
 		tensorToLoad := hostTensor
-		if needFloat32 {
+		if tensorToLoad.DType().IsFloat() && desiredDType.IsFloat() && tensorToLoad.DType() != desiredDType {
+			converted, err := convertHostFloatTensor(tensorToLoad, desiredDType)
+			if err != nil {
+				tensorToLoad.FinalizeAll()
+				return errors.WithMessagef(err, "failed converting GGUF tensor %q to %s", info.Name, desiredDType)
+			}
+			tensorToLoad = converted
+		} else if tensorToLoad.DType() == dtypes.Float64 {
 			converted, err := ensureFloat32HostTensor(tensorToLoad)
 			if err != nil {
 				tensorToLoad.FinalizeAll()
@@ -680,9 +734,15 @@ func mapGGUFTensorName(ggufName string, isBert, isLinearAttn bool) (scopePath []
 				return []string{layerScope, "linear_attn", "in_proj_qkv", "dense"}, "biases", true
 			}
 		case "attn_gate.weight":
-			return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "weights", true
+			if isLinearAttn {
+				return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "weights", true
+			}
+			return []string{layerScope, "self_attn", "MultiHeadAttention", "gate", "dense"}, "weights", true
 		case "attn_gate.bias":
-			return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "biases", true
+			if isLinearAttn {
+				return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "biases", true
+			}
+			return []string{layerScope, "self_attn", "MultiHeadAttention", "gate", "dense"}, "biases", true
 		case "ssm_alpha.weight":
 			return []string{layerScope, "linear_attn", "in_proj_a", "dense"}, "weights", true
 		case "ssm_alpha.bias":
@@ -740,7 +800,7 @@ func loadSplitGGUFQKV(
 	layerNum int,
 	isBert bool,
 	isWeight bool,
-	forceFloat32 bool,
+	targetDType dtypes.DType,
 	storeFn func(scopePath []string, varName string, t *tensors.Tensor, q *model.Quantization, logicalElems, byteSize int64),
 ) error {
 	layerScope := fmt.Sprintf("layer_%d", layerNum)
@@ -798,7 +858,14 @@ func loadSplitGGUFQKV(
 	if err != nil {
 		return err
 	}
-	if forceFloat32 || hostT.DType() == dtypes.Float64 {
+	if hostT.DType().IsFloat() && targetDType.IsFloat() && hostT.DType() != targetDType {
+		converted, err := convertHostFloatTensor(hostT, targetDType)
+		if err != nil {
+			hostT.FinalizeAll()
+			return err
+		}
+		hostT = converted
+	} else if hostT.DType() == dtypes.Float64 {
 		converted, err := ensureFloat32HostTensor(hostT)
 		if err != nil {
 			hostT.FinalizeAll()
@@ -879,6 +946,53 @@ func splitTypedFirstAxis3[T float32 | float16.Float16 | bfloat16.BFloat16](t *te
 		parts[idx] = tensors.FromFlatDataAndDimensions(flat[idx*partLen:(idx+1)*partLen], partDims...)
 	}
 	return parts, nil
+}
+
+// convertHostFloatTensor converts a float host tensor (Float32, Float16, BFloat16, Float64)
+// to target (Float32, Float16, or BFloat16), returning t unchanged if it already matches or is non-float.
+func convertHostFloatTensor(t *tensors.Tensor, target dtypes.DType) (*tensors.Tensor, error) {
+	dtype := t.DType()
+	if dtype == target || !dtype.IsFloat() {
+		return t, nil
+	}
+	if target == dtypes.Float32 {
+		return ensureFloat32HostTensor(t)
+	}
+	// Promote to Float32 first (no-op if already Float32), then convert to Float16 or BFloat16.
+	f32, err := ensureFloat32HostTensor(t)
+	if err != nil {
+		return nil, err
+	}
+	dims := f32.Shape().Dimensions
+	out := tensors.FromShape(shapes.Make(target, dims...))
+	src, err := tensors.CopyFlatData[float32](f32)
+	if err != nil {
+		out.FinalizeAll()
+		f32.FinalizeAll()
+		return nil, err
+	}
+	switch target {
+	case dtypes.Float16:
+		_ = out.MutableFlatData(func(dstAny any) {
+			dst := dstAny.([]float16.Float16)
+			for i, v := range src {
+				dst[i] = float16.FromFloat32(v)
+			}
+		})
+	case dtypes.BFloat16:
+		_ = out.MutableFlatData(func(dstAny any) {
+			dst := dstAny.([]bfloat16.BFloat16)
+			for i, v := range src {
+				dst[i] = bfloat16.FromFloat32(v)
+			}
+		})
+	default:
+		out.FinalizeAll()
+		f32.FinalizeAll()
+		return nil, errors.Errorf("unsupported target float dtype %s", target)
+	}
+	f32.FinalizeAll()
+	return out, nil
 }
 
 // ensureFloat32HostTensor converts Float16, BFloat16, or Float64 host tensors to Float32,
