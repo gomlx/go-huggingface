@@ -244,21 +244,23 @@ When modifying or extending this repo, keep these specific architectural nuances
 
 ---
 
-## 7. CRITICAL: Git Commits & CHANGELOG Rules
+## 7. Changelog Documentation (`docs/CHANGELOG.md`)
+- Add an entry at the top of `docs/CHANGELOG.md` in each affected repository (e.g. `./compute`, `./gomlx`) documenting the corresponding change, organized per date of the change (`YYYY-MM-DD`).
+- Specify the affected package(s) and concisely summarize the change, rationale, and any issue/PR reference if applicable.
 
-> [!IMPORTANT]
-> **NEVER COMMIT BEFORE USER REVIEW**:
-> Do **not** run `git commit` or `git push` until the user has reviewed the uncommitted changes and explicitly asked to commit them. Always leave changes in the working tree for review.
+--
 
-### Profiling Annotations & Benchmark Flags (EXPERIMENTAL)
+## 8. Updated agent information (`.agents/AGENTS.md`)
+
+- Each repository contains its own `.agents/AGENTS.md` file, with brief description on how the repo works, directories, conventions, nuanced (non-obvious) concepts that one needs to be aware for development and usage. 
+- Read these for each repository changed.
+- Keep these updated, if the code changes, or new concepts or functionality is added. 
+
+--
+
+## 9. Git Workflow Rules
+
+- **Never `git commit` or `git push` changes before the user has reviewed them and explicitly asked to commit.** Always leave modified and new files uncommitted in the working tree for user review. Except if asked to do that -- sometimes one may want to review on the PR.
 
 - **Model Instrumentation (`models/{transformer,sam2,timestral,tts/vits}`)**: When GoMLX profiling annotations are enabled (`g.AnnotationsEnabled()`), model graph builders automatically push layer/block scopes (`scope.PushProfileScope(g)` / `g.PushAnnotationScope(...)`) with zero overhead when disabled.
 - **Standard CLI Profiling Flags (`benchmarks/{embed,generate,tts}`)**: All benchmarks expose GoMLX's standard `commandline.CreateProfileFlags()` (`-profile`, `-profile_output`, `-profile_format`, `-profile_view`, `-profile_warmup`, `-profile_steps`, `-profile_serve`). Note that `benchmarks/embed` moved the legacy `:6060` HTTP pprof toggle to `-pprof_http`.
-
-> [!IMPORTANT]
-> **MANDATORY FOR ALL AGENTS AND DEVELOPERS**:
-> Every time a bug is fixed, a feature is added, or an architectural improvement is made, you **MUST** add a bullet point describing the change to [`docs/CHANGELOG.md`](file:///home/janpf/Projects/gomlx/go-huggingface/docs/CHANGELOG.md).
-> 
-> - Place the entry under the `## Unreleased` section.
-> - Include today's date formatted as `- YYYY/MM/DD:` (or add to today's date list if it already exists).
-> - Specify the affected package(s) and concisely summarize the change, rationale, and any issue/PR reference if applicable.
