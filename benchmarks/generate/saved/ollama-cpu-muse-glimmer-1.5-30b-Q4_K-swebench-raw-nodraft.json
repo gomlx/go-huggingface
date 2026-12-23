@@ -1,0 +1,199 @@
+{
+  "created_at": "2026-12-23T06:54:07+01:00",
+  "flags": {
+    "n": 11,
+    "ex": 1,
+    "warmup": 1,
+    "dataset": "swebench",
+    "ollama": "muse-glimmer-1.5:30b-nodraft",
+    "ollama_host": "http://localhost:11434",
+    "ollama_version": "0.40.25",
+    "ollama_raw": true,
+    "prompt_tokens": 8192,
+    "gen_tokens": 128,
+    "system_prompt": "You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: 2026-12-23.\n\nReasoning strength: 512.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".",
+    "donate_store": true,
+    "mmap": false,
+    "force_f32": false
+  },
+  "summary": {
+    "examples_count": 11,
+    "warm_examples": 10,
+    "ollama": {
+      "prompt_tokens": 19190,
+      "gen_tokens": 1280,
+      "prefill_duration_sec": 253.923833,
+      "prefill_tok_per_sec": 75.57384343674428,
+      "decode_duration_sec": 340.816754997,
+      "decode_tok_per_sec": 3.7556839011957237,
+      "wall_duration_sec": 594.947615612
+    }
+  },
+  "examples": {
+    "1": {
+      "category": "astropy/astropy | astropy__astropy-12907 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `separability_matrix` function in `astropy/modeling/separable.py` was incorrectly handling nested `CompoundModel` objects. When a compound model was nested inside another compound model, the function treated the entire nested model as a single unit rather than recursively expanding its sub-models. This caused the separability matrix to incorrectly mark inputs and outputs as coupled when they were actually independent.\n\nThe fix modifies the `separability_matrix` function to recursively process nested compound models. Instead of treating a nested `CompoundModel` as a leaf node, the function now expands it into its constituent sub-models and computes the separability matrix for each",
+        "done_reason": "length",
+        "prompt_tokens": 531,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 6.94556,
+        "prefill_tok_per_sec": 76.45171879589262,
+        "decode_duration_sec": 33.694068,
+        "decode_tok_per_sec": 3.7988882790881764,
+        "wall_duration_sec": 49.206414406,
+        "load_duration_sec": 8.563256995
+      }
+    },
+    "10": {
+      "category": "astropy/astropy | astropy__astropy-14309 (\u003c15 min fix)",
+      "ollama": {
+        "text": "The `is_fits` identifier in `astropy/io/fits/connect.py` assumed `args[0]` always exists when the filename does not end with a FITS extension. When `identify_format` is called with an empty `args` tuple (e.g. `identify_format(\"write\", Table, \"bububu.ecsv\", None, [], {})`), this raised `IndexError`. The identifier should only check the first argument if it is present, and should also handle the case where `filepath` is not a string.\n\n```diff\ndiff --git a/astropy/io/fits/connect.py b/astropy/io",
+        "done_reason": "length",
+        "prompt_tokens": 1499,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 19.601571,
+        "prefill_tok_per_sec": 76.47346225463255,
+        "decode_duration_sec": 34.065208,
+        "decode_tok_per_sec": 3.757499440484849,
+        "wall_duration_sec": 53.678570433,
+        "load_duration_sec": 0.000442414
+      }
+    },
+    "11": {
+      "category": "astropy/astropy | astropy__astropy-14365 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The QDP reader used case-sensitive regular expressions to recognise commands such as `READ SERR`, `READ ERR`, `NO`, `NOEX`, `READ TERR`, `READ YERR`, `READ XERR`, `READ YERR`, `READ TERR`, `READ SERR`, `READ ERR`, `NO`, `NOEX`, `READ TERR`, `READ YERR`, `READ XERR`, `READ YERR`, `READ TERR`, `READ SERR`, `READ ERR`, `NO`, `NOEX`, `READ TERR`, `READ YERR`, `READ XERR`, `",
+        "done_reason": "length",
+        "prompt_tokens": 1026,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 13.595594,
+        "prefill_tok_per_sec": 75.46562511354782,
+        "decode_duration_sec": 33.882978,
+        "decode_tok_per_sec": 3.777708086933799,
+        "wall_duration_sec": 47.495909394,
+        "load_duration_sec": 0.000584015
+      }
+    },
+    "2": {
+      "category": "astropy/astropy | astropy__astropy-13033 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The misleading error came from `TimeSeries._check_required_columns`, which assumed `time` was the only required column and compared only the first column. When additional required columns were set, removing one still left `time` first, so the message incorrectly reported `expected 'time' ... but found 'time'`.\n\nFix the check to compare the full list of required columns against the actual leading columns and report both lists, e.g. `required ['time', 'flux'] as the first columns but found ['time']`. This also handles the case where no columns remain.\n\n```diff\ndiff --git a/astropy/timeseries",
+        "done_reason": "length",
+        "prompt_tokens": 2116,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 27.876752,
+        "prefill_tok_per_sec": 75.9055430847898,
+        "decode_duration_sec": 34.224421,
+        "decode_tok_per_sec": 3.740019444010463,
+        "wall_duration_sec": 62.11388538,
+        "load_duration_sec": 0.000515744
+      }
+    },
+    "3": {
+      "category": "astropy/astropy | astropy__astropy-13236 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The structured-array auto-conversion to `NdarrayMixin` is no longer needed after structured `Column` support was fixed. Removing the special case lets structured `np.ndarray` inputs be stored directly as `Column`, which is fully compatible (both are `ndarray` subclasses) and restores proper I/O and repr handling.\n\n**Patch**\n\n```diff\ndiff --git a/astropy/table/table.py b/astropy/table/table.py\nindex 0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8",
+        "done_reason": "length",
+        "prompt_tokens": 849,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 11.047532,
+        "prefill_tok_per_sec": 76.84974345401308,
+        "decode_duration_sec": 33.800598,
+        "decode_tok_per_sec": 3.7869152492509155,
+        "wall_duration_sec": 44.867105084,
+        "load_duration_sec": 0.000483064
+      }
+    },
+    "4": {
+      "category": "astropy/astropy | astropy__astropy-13398 (1-4 hours)",
+      "ollama": {
+        "text": "The direct ITRS↔AltAz/HADec transforms were added, treating ITRS positions as time-invariant and using topocentric parallax without aberration. This avoids the geocentric aberration error when transforming nearby objects (satellites, etc.) via ICRS.\n\n* Added `itrs_to_observed` / `observed_to_itrs` transforms in `astropy/coordinates/transformations.py` using rotation matrices based on the observer's geodetic longitude/latitude, subtracting/adding the observer's ITRS position.\n* Registered transforms for `ITRS ↔ AltAz` and `ITRS ↔ HADec` with `Function",
+        "done_reason": "length",
+        "prompt_tokens": 4650,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 62.13795,
+        "prefill_tok_per_sec": 74.83349547257353,
+        "decode_duration_sec": 34.639934,
+        "decode_tok_per_sec": 3.695157155899893,
+        "wall_duration_sec": 96.802735993,
+        "load_duration_sec": 0.000500255
+      }
+    },
+    "5": {
+      "category": "astropy/astropy | astropy__astropy-13453 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The HTML writer bypassed the standard `formats` handling. `HTMLWriter.write()` copied columns and called `iter_str_vals()` directly, so any `formats` dict passed to `Table.write(..., format='html')` was ignored, unlike other ASCII writers that use `str_vals()` after `_set_col_formats()`.\n\nFix by applying the supplied formats to the copied columns before rendering, handling both string format specs (e.g. `\".2e\"`) and callable formatters, and preserving the original table's column formats.\n\n```diff\ndiff --git a/astropy/io/ascii/html.py b/astropy",
+        "done_reason": "length",
+        "prompt_tokens": 4455,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 59.598628,
+        "prefill_tok_per_sec": 74.75004290367221,
+        "decode_duration_sec": 34.54231,
+        "decode_tok_per_sec": 3.7056004650528584,
+        "wall_duration_sec": 94.17944925,
+        "load_duration_sec": 0.000536335
+      }
+    },
+    "6": {
+      "category": "astropy/astropy | astropy__astropy-13579 (1-4 hours)",
+      "ollama": {
+        "text": "The `SlicedLowLevelWCS.world_to_pixel_values` method was hard-coding the dropped axis world coordinate to `1` when calling the underlying WCS. For a slice at a non-zero pixel index, or when the dropped axis has a non-trivial `PC` coupling to the remaining axes, this incorrect fixed value breaks the inverse transform and returns wildly wrong pixel coordinates. The fix computes the correct world coordinate for the sliced axis by evaluating `pixel_to_world_values` at the slice position (with the other axes at zero) and uses that value instead of `1`.\n\n```diff\ndiff --git a/astropy/wcs",
+        "done_reason": "length",
+        "prompt_tokens": 1868,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 24.551199,
+        "prefill_tok_per_sec": 76.08589706759332,
+        "decode_duration_sec": 34.160879999,
+        "decode_tok_per_sec": 3.7469760733255986,
+        "wall_duration_sec": 58.742525485,
+        "load_duration_sec": 0.000479365
+      }
+    },
+    "7": {
+      "category": "astropy/astropy | astropy__astropy-13977 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `Quantity.__array_ufunc__` implementation treated any object with a `unit` attribute as a convertible quantity, so duck-typed wrappers raised `ValueError` instead of returning `NotImplemented` and allowing the reflected operation. This change restricts handling to recognized types (`Quantity`, `ndarray`, `Column`, scalars) and returns `NotImplemented` for other inputs, preserving the fast path for valid inputs via a `try/except` guard.\n\n```diff\ndiff --git a/astropy/units/quantity.py b/astropy/units/quantity.py\nindex 1a2b3c4..",
+        "done_reason": "length",
+        "prompt_tokens": 1342,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 17.576646,
+        "prefill_tok_per_sec": 76.35131298656182,
+        "decode_duration_sec": 33.970081,
+        "decode_tok_per_sec": 3.7680216305636716,
+        "wall_duration_sec": 51.570755991,
+        "load_duration_sec": 0.000476694
+      }
+    },
+    "8": {
+      "category": "astropy/astropy | astropy__astropy-14096 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `SkyCoord.__getattr__` method is invoked whenever normal attribute lookup fails, including when a property getter raises `AttributeError` internally. This masks the real missing attribute and reports the property name instead. The fix is to make `__getattr__` re-raise the original `AttributeError` when the attribute is a data descriptor (such as a property) defined on the class, preserving the original traceback and message.\n\n```diff\ndiff --git a/astropy/coordinates/sky_coordinate.py b/astropy/coordinates/sky_coordinate.py\nindex 0a1b2c3d4e5",
+        "done_reason": "length",
+        "prompt_tokens": 665,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 8.602267,
+        "prefill_tok_per_sec": 77.30520338417769,
+        "decode_duration_sec": 33.754076999,
+        "decode_tok_per_sec": 3.792134502857007,
+        "wall_duration_sec": 42.373925519,
+        "load_duration_sec": 0.000447514
+      }
+    },
+    "9": {
+      "category": "astropy/astropy | astropy__astropy-14182 (15 min - 1 hour)",
+      "ollama": {
+        "text": "The `ascii.rst` writer did not accept `header_rows`, unlike other ASCII writers. The RST writer is a subclass of `FixedWidth` and its `__init__` only forwarded `delimiter`, `col_separator`, `header`, `bookend`, `pad_left`, `pad_right`, `pad_top`, `pad_bottom`, `fill_value`, `format`, `write_name`, `write_unit`, `write_dtype`, `write_meta`, `write_index`, `write_index_name`, `write_index_dtype`, `write_index_unit`, `write_index_format`, `write_index_fill_value`, `write_index_comment`, `write",
+        "done_reason": "length",
+        "prompt_tokens": 720,
+        "gen_tokens": 128,
+        "prefill_duration_sec": 9.335694,
+        "prefill_tok_per_sec": 77.12335044400555,
+        "decode_duration_sec": 33.776267999,
+        "decode_tok_per_sec": 3.7896430713952665,
+        "wall_duration_sec": 43.122753083,
+        "load_duration_sec": 0.000445994
+      }
+    }
+  }
+}

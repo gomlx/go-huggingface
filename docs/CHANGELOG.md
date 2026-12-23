@@ -3,7 +3,7 @@
 - 2026/12/23:
   - `benchmarks/generate`:
     - Fixed `-ollama_raw` BOS handling for MLX safetensors models (`muse-glimmer-1.5:30b-nvfp4-nodraft`) by setting `bosPrefix: "<|begin_of_text|>"` on Muse Glimmer templates (still automatically stripped for GGUF models where `tokenizer.ggml.add_bos_token` is `true`, so both GGUF and MLX produce identical token counts matching GoMLX).
-    - Added 50-example 400 W Ollama MLX NVFP4 nodraft/raw baselines (`ollama-gpu-muse-glimmer-1.5-30b-nvfp4-dolly-raw-nodraft.json` and `ollama-gpu-muse-glimmer-1.5-30b-nvfp4-swebench-raw-nodraft.json`).
+    - Added 50-example 400 W Ollama MLX NVFP4 nodraft/raw baselines (`ollama-gpu-muse-glimmer-1.5-30b-nvfp4-dolly-raw-nodraft.json` and `ollama-gpu-muse-glimmer-1.5-30b-nvfp4-swebench-raw-nodraft.json`) and 11-example CPU-only Q4_K nodraft/raw baselines (`ollama-cpu-muse-glimmer-1.5-30b-Q4_K-dolly-raw-nodraft.json` and `ollama-cpu-muse-glimmer-1.5-30b-Q4_K-swebench-raw-nodraft.json`).
 
 - 2026/12/22:
   - `benchmarks/generate`:
