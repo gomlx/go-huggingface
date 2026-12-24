@@ -581,9 +581,9 @@ func TestApplyNormalizerWithOffsets_Replace(t *testing.T) {
 	assertOffsetsCoverBytes(t, "replace-regex", text2, norm2, offsets2)
 	// "page NUM end"
 	// "page " (5 bytes: 0..4) -> 0, 1, 2, 3, 4
-	// "NUM" (3 bytes) -> 5, 5, 5
+	// "NUM" (3 bytes) -> 7, 7, 7: the last replaced character, as in HuggingFace tokenizers
 	// " end" (4 bytes: 8..11) -> 8, 9, 10, 11
-	wantOffsets2 := []int{0, 1, 2, 3, 4, 5, 5, 5, 8, 9, 10, 11}
+	wantOffsets2 := []int{0, 1, 2, 3, 4, 7, 7, 7, 8, 9, 10, 11}
 	if !intSliceEqual(offsets2, wantOffsets2) {
 		t.Errorf("offsets2 = %v, want %v", offsets2, wantOffsets2)
 	}
