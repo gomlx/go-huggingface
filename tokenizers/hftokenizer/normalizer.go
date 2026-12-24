@@ -24,6 +24,8 @@ const (
 	NormalizationSequence
 	NormalizationReplace
 	NormalizationPrepend
+	NormalizationPrecompiled
+	NormalizationStrip
 )
 
 // String returns the HuggingFace normalizer type string.
@@ -49,6 +51,10 @@ func (t NormalizationType) String() string {
 		return "Replace"
 	case NormalizationPrepend:
 		return "Prepend"
+	case NormalizationPrecompiled:
+		return "Precompiled"
+	case NormalizationStrip:
+		return "Strip"
 	default:
 		return "Unknown"
 	}
@@ -77,6 +83,10 @@ func ParseNormalizationType(s string) NormalizationType {
 		return NormalizationReplace
 	case "Prepend":
 		return NormalizationPrepend
+	case "Precompiled":
+		return NormalizationPrecompiled
+	case "Strip":
+		return NormalizationStrip
 	default:
 		return NormalizationUnknown
 	}
@@ -140,6 +150,12 @@ func applyNormalizer(text string, n *Normalizer) string {
 		return applyReplaceNormalizer(text, n)
 	case NormalizationPrepend:
 		return applyPrependNormalizer(text, n)
+	case NormalizationPrecompiled:
+		normalized, _ := applyPrecompiledNormalizerWithOffsets(text, n)
+		return normalized
+	case NormalizationStrip:
+		normalized, _ := applyStripNormalizerWithOffsets(text, n)
+		return normalized
 	default:
 		return text
 	}
@@ -166,6 +182,10 @@ func applyNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
 		return applyReplaceNormalizerWithOffsets(text, n)
 	case NormalizationPrepend:
 		return applyPrependNormalizerWithOffsets(text, n)
+	case NormalizationPrecompiled:
+		return applyPrecompiledNormalizerWithOffsets(text, n)
+	case NormalizationStrip:
+		return applyStripNormalizerWithOffsets(text, n)
 	default:
 		// Unknown normalizer - use approximate mapping
 		normalized := applyNormalizer(text, n)
@@ -337,6 +357,19 @@ func applyStripAccentsNormalizerWithOffsets(text string) (string, []int) {
 	}
 	// Re-map offsets to original text positions
 	return result.String(), remapOffsetsFromNFD(text, offsets)
+}
+
+// --- Strip Normalizer ---
+
+func applyStripNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
+	start, end := 0, len(text)
+	if n.StripLeft {
+		start = end - len(strings.TrimLeftFunc(text, unicode.IsSpace))
+	}
+	if n.StripRight {
+		end = start + len(strings.TrimRightFunc(text[start:], unicode.IsSpace))
+	}
+	return text[start:end], identityOffsets(len(text))[start:end]
 }
 
 // --- Replace Normalizer ---

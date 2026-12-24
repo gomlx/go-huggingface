@@ -12,6 +12,8 @@ texts = [
     "東京都庁は新宿区にあります。",
     "Москва является столицей России.",
     "Contact: jane.doe@example.com, +41 44 123 45 67 🙂",
+    "  １２３，ｆｕｌｌｗｉｄｔｈ…  ",
+    "ﬁne ½ ™\n",
 ]
 tok = Tokenizer.from_file(hf_hub_download(repo, "tokenizer.json"))
 cases = [{"text": t, "ids": tok.encode(t).ids} for t in texts]

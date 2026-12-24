@@ -32,6 +32,14 @@ type AddedToken struct {
 
 // Normalizer represents the normalizer configuration.
 type Normalizer struct {
+	// PrecompiledCharsmap holds the character replacement rules of the "Precompiled" normalizer.
+	PrecompiledCharsmap []byte               `json:"precompiled_charsmap"`
+	precompiled         *precompiledCharsmap // Parsed PrecompiledCharsmap.
+
+	// StripLeft and StripRight select the ends that the "Strip" normalizer removes whitespace from.
+	StripLeft  bool `json:"strip_left"`
+	StripRight bool `json:"strip_right"`
+
 	Type               string       `json:"type"`
 	Lowercase          bool         `json:"lowercase"`
 	CleanText          bool         `json:"clean_text"`

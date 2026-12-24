@@ -191,6 +191,9 @@ func NewFromStruct(config *api.Config, tj *TokenizerJSON) (*Tokenizer, error) {
 	default:
 		return nil, errors.Errorf("hftokenizer: unsupported model type %q", tj.Model.Type)
 	}
+	if err := parsePrecompiledCharsmaps(tj.Normalizer); err != nil {
+		return nil, err
+	}
 	err := compileDecoderRegex(tj.Decoder)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to compile decoder regex")
