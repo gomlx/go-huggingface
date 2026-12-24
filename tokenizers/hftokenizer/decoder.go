@@ -1,11 +1,12 @@
 package hftokenizer
 
 import (
-	"fmt"
 	"github.com/pkg/errors"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 func compileDecoderRegex(decoder *Decoder) error {
@@ -89,55 +90,62 @@ func (t *Tokenizer) applyDecoderStep(tokens []string, d *Decoder) []string {
 		}
 		return result
 	case "Strip":
-		// Strip characters
-		content := d.Content
-		if content == "" {
-			content = " \t\n\r"
-		}
+		// Remove up to Start and Stop occurrences of Content from the ends of each token.
 		var result []string
 		for _, tok := range tokens {
-			result = append(result, strings.Trim(tok, content))
-		}
-		return result
-	case "ByteFallback":
-		// Handle byte fallback decoding
-		// In byte fallback, tokens that represent a single byte are encoded as <0xXX>
-		var result []string
-		for _, tok := range tokens {
-			if len(tok) == 6 && strings.HasPrefix(tok, "<0x") && strings.HasSuffix(tok, ">") {
-				// Potential byte fallback token
-				hex := tok[3:5]
-				var b byte
-				_, err := fmt.Sscanf(hex, "%02x", &b)
-				if err == nil {
-					result = append(result, string([]byte{b}))
-					continue
+			if d.Content != "" {
+				for i := 0; i < d.Start && strings.HasPrefix(tok, d.Content); i++ {
+					tok = tok[len(d.Content):]
+				}
+				for i := 0; i < d.Stop && strings.HasSuffix(tok, d.Content); i++ {
+					tok = tok[:len(tok)-len(d.Content)]
 				}
 			}
 			result = append(result, tok)
 		}
-		// If consecutive tokens are single bytes, they might form a multi-byte UTF-8 character.
-		// However, standard ByteFallback decoder in HuggingFace usually just converts them to bytes.
-		// The final join will then be a sequence of bytes which might be valid UTF-8.
 		return result
+	case "Fuse":
+		// Join all tokens, so that the following decoders see a single one.
+		return []string{strings.Join(tokens, "")}
+	case "ByteFallback":
+		return byteFallbackDecode(tokens)
 	case "Metaspace":
-		// Metaspace replaces leading space with a replacement character (default \u2581)
-		replacement := d.Replacement
-		if replacement == "" {
-			replacement = "\u2581"
-		}
-		var result []string
-		for i, tok := range tokens {
-			decoded := strings.ReplaceAll(tok, replacement, " ")
-			if i == 0 && d.PrependScheme == "always" && strings.HasPrefix(decoded, " ") {
-				decoded = strings.TrimPrefix(decoded, " ")
-			}
-			result = append(result, decoded)
-		}
-		return result
+		return metaspaceDecodeTokens(tokens, d)
 	default:
 		return tokens
 	}
+}
+
+// byteFallbackDecode replaces each run of "<0xXX>" tokens with the text its bytes encode.
+// If they aren't valid UTF-8, each byte becomes U+FFFD, as in HuggingFace tokenizers.
+func byteFallbackDecode(tokens []string) []string {
+	var result []string
+	var pending []byte
+	flush := func() {
+		if len(pending) == 0 {
+			return
+		}
+		if utf8.Valid(pending) {
+			result = append(result, string(pending))
+		} else {
+			for range pending {
+				result = append(result, "\uFFFD")
+			}
+		}
+		pending = nil
+	}
+	for _, tok := range tokens {
+		if len(tok) == 6 && strings.HasPrefix(tok, "<0x") && tok[5] == '>' {
+			if b, err := strconv.ParseUint(tok[3:5], 16, 8); err == nil {
+				pending = append(pending, byte(b))
+				continue
+			}
+		}
+		flush()
+		result = append(result, tok)
+	}
+	flush()
+	return result
 }
 
 // defaultDecode joins tokens with spaces, matching HuggingFace tokenizers'
@@ -194,24 +202,27 @@ func (t *Tokenizer) byteLevelDecode(tokens []string) string {
 }
 
 func (t *Tokenizer) metaspaceDecode(tokens []string) string {
-	replacement := t.tokenizer.Decoder.Replacement
+	return strings.Join(metaspaceDecodeTokens(tokens, t.tokenizer.Decoder), "")
+}
+
+// metaspaceDecodeTokens turns the replacement character ("\u2581" by default) back into spaces. In the first
+// token it's removed instead, because the pre-tokenizer added it, unless the decoder says it never does.
+func metaspaceDecodeTokens(tokens []string, d *Decoder) []string {
+	replacement := d.Replacement
 	if replacement == "" {
 		replacement = "\u2581"
 	}
-	prependScheme := t.tokenizer.Decoder.PrependScheme
-	var result strings.Builder
+	// Older files have add_prefix_space instead of prepend_scheme, whose default is "always".
+	neverPrepends := d.PrependScheme == "never" || d.PrependScheme == "" && d.AddPrefixSpace != nil && !*d.AddPrefixSpace
+	result := make([]string, len(tokens))
 	for i, token := range tokens {
-		// Metaspace replaces leading space with special char
-		decoded := strings.ReplaceAll(token, replacement, " ")
-		if i == 0 && prependScheme == "always" {
-			decoded = strings.TrimPrefix(decoded, " ")
-		} else if i == 0 && t.tokenizer.PreTokenizer != nil && (t.tokenizer.PreTokenizer.AddPrefixSpace || t.tokenizer.PreTokenizer.PrependScheme == "always") {
-			// Also check pre-tokenizer for compatibility
-			decoded = strings.TrimPrefix(decoded, " ")
+		if i == 0 && !neverPrepends {
+			result[i] = strings.ReplaceAll(token, replacement, "")
+		} else {
+			result[i] = strings.ReplaceAll(token, replacement, " ")
 		}
-		result.WriteString(decoded)
 	}
-	return result.String()
+	return result
 }
 
 func (t *Tokenizer) bpeDecode(tokens []string) string {

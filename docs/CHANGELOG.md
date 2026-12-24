@@ -7,6 +7,9 @@
     - Eliminated the CPU transpose and VRAM duplication of tied word embeddings in `LoadStoreFiltered` (`-768 MiB` VRAM and `-1.5 s` load time on Gemma 4 E2B) by configuring `tm.WithTieWordEmbeddings(...)` in `CreateGoMLXModel` so `LogitsFromEmbeddings` shares `/token_embed/embeddings` directly (`DenseLayoutOutputsInput`).
     - Skipped loading unused `layers.{N}.self_attn.{k_proj,v_proj,k_norm}` tensors for KV-shared layers (`N >= NumHiddenLayers - NumKVSharedLayers`, `-40 MiB` VRAM on Gemma 4 E2B).
   - `tokenizers/hftokenizer`:
+    - BPE tokenizers with `"pre_tokenizer": null` (Llama 2, TinyLlama, Phi-3, Yi) no longer split on whitespace, so newlines, tabs and runs of spaces are kept.
+    - Added the `Prepend` normalizer, `byte_fallback` and `fuse_unk` for BPE, and the `Fuse` decoder; the `Strip` decoder honors `start` and `stop`, and `ByteFallback` replaces invalid UTF-8 like HuggingFace.
+    - The `Metaspace` decoder drops the leading space by default, as `prepend_scheme` defaults to `always` (T5).
     - Added the `Precompiled` normalizer (SentencePiece `precompiled_charsmap`) used by XLM-RoBERTa, T5, ALBERT, CamemBERT, multilingual E5 and others, and the `Strip` normalizer used by DeBERTa-v3.
     - `internal/py/precompiled_parity.py` generates the parity cases for `Precompiled`; two cases were added to `unigram_parity.py`.
     - Added the `Digits` pre-tokenizer, which was ignored and made SmolLM2, StarCoder2 and DeepSeek Coder lose all spaces.
