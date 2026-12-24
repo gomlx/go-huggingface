@@ -1,5 +1,9 @@
 ## Unreleased
 
+- 2026/12/25:
+  - `tokenizers/hftokenizer`:
+    - Added tokens honor `lstrip`, `rstrip`, `single_word` and `normalized` (e.g. no extra `Ġ` before `<mask>` in RoBERTa).
+
 - 2026/12/23:
   - `models/transformer`, `benchmarks/generate`:
     - Added explicit compute-dtype and KV-cache-dtype overrides (`Model.WithDType`, `Model.WithKVCacheDType`, `DFlashModel.WithDType`, `DFlashModel.WithKVCacheDType`, inherited automatically by `Model.LoadDFlash`) enabling half-precision (`BFloat16`/`Float16`) activations and/or KV caches on quantized GGUF models (aligning normalization weight dtypes with explicit `WithDType` overrides so backend fused `FusedLayerNorm` / sandwich-norm kernels fire while retaining `Float32` internal RMS reduction), and wired `-dtype` and `-kv_dtype` flags into `benchmarks/generate`.

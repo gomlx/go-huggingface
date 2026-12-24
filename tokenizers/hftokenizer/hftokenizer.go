@@ -9,7 +9,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"slices"
 	"sort"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -221,12 +223,20 @@ func NewFromStruct(config *api.Config, tj *TokenizerJSON) (*Tokenizer, error) {
 	for _, at := range tj.AddedTokens {
 		t.addedTokens[at.Content] = at.ID
 		t.idToToken[at.ID] = at.Content
-		t.addedTokensSorted = append(t.addedTokensSorted, addedTokenEntry{content: at.Content, id: at.ID})
+		entry := addedTokenEntry{AddedToken: at, pattern: at.Content}
+		if at.Normalized {
+			entry.pattern = t.Normalize(at.Content)
+			t.normalizedAddedTokens = append(t.normalizedAddedTokens, entry)
+		} else {
+			t.rawAddedTokens = append(t.rawAddedTokens, entry)
+		}
 	}
 	// Sort longest-first for greedy matching
-	sort.Slice(t.addedTokensSorted, func(i, j int) bool {
-		return len(t.addedTokensSorted[i].content) > len(t.addedTokensSorted[j].content)
-	})
+	for _, entries := range [][]addedTokenEntry{t.rawAddedTokens, t.normalizedAddedTokens} {
+		sort.SliceStable(entries, func(i, j int) bool {
+			return len(entries[i].pattern) > len(entries[j].pattern)
+		})
+	}
 
 	// Build merge ranks for BPE
 	if tj.Model.Type == "BPE" {
@@ -392,34 +402,43 @@ type wordWithOffset struct {
 	offsets []int // byte mapping for each byte of text into original text (len == len(text))
 }
 
-// encodeCore runs the core tokenization pipeline (split added tokens → normalize →
-// pre-tokenize → tokenize) without post-processing.
+// encodeCore runs the core tokenization pipeline (split added tokens → normalize → split
+// normalized added tokens → pre-tokenize → tokenize) without post-processing.
 func (t *Tokenizer) encodeCore(text string) api.AnnotatedEncoding {
-	segments := t.splitOnAddedTokens(text)
-
 	var ids []int
 	var spans []api.TokenSpan
+	trimsOffsets := t.tokenizer.PostProcessor.trimsOffsets()
 
-	for _, seg := range segments {
+	for _, seg := range splitOnAddedTokens(text, t.rawAddedTokens) {
 		if seg.isAddedToken {
+			if trimsOffsets {
+				seg.start, seg.end = seg.trimmedStart, seg.trimmedEnd
+			}
 			ids = append(ids, seg.tokenID)
 			spans = append(spans, api.TokenSpan{Start: seg.start, End: seg.end})
 			continue
 		}
 
-		segText := text[seg.start:seg.end]
-
-		normalized, normOffsets := t.normalizeWithOffsets(segText)
+		normalized, normOffsets := t.normalizeWithOffsets(text[seg.start:seg.end])
 		for i := range normOffsets {
 			normOffsets[i] += seg.start
 		}
 
-		words := t.preTokenizeWithOffsets(normalized, normOffsets)
-
-		for _, word := range words {
-			wordIDs, wordSpans := t.tokenizeWordWithSpans(word)
-			ids = append(ids, wordIDs...)
-			spans = append(spans, wordSpans...)
+		for _, sub := range splitOnAddedTokens(normalized, t.normalizedAddedTokens) {
+			if sub.isAddedToken && trimsOffsets {
+				sub.start, sub.end = sub.trimmedStart, sub.trimmedEnd
+			}
+			subText, subOffsets := normalized[sub.start:sub.end], normOffsets[sub.start:sub.end]
+			if sub.isAddedToken {
+				ids = append(ids, sub.tokenID)
+				spans = append(spans, api.TokenSpan{Start: subOffsets[0], End: subOffsets[len(subOffsets)-1] + 1})
+				continue
+			}
+			for _, word := range t.preTokenizeWithOffsets(subText, subOffsets) {
+				wordIDs, wordSpans := t.tokenizeWordWithSpans(word)
+				ids = append(ids, wordIDs...)
+				spans = append(spans, wordSpans...)
+			}
 		}
 	}
 
@@ -446,27 +465,31 @@ func parseTokenIDTuple(raw json.RawMessage) (int, bool) {
 	return id, true
 }
 
-// addedTokenEntry pairs a token string with its ID for efficient matching.
+// addedTokenEntry is an added token with the text to look for, which is normalized for AddedToken.Normalized.
 type addedTokenEntry struct {
-	content string
-	id      int
+	AddedToken
+	pattern string
 }
 
 // textSegment represents a piece of input text, either an added token or regular text.
 type textSegment struct {
-	start        int  // byte offset in original text
-	end          int  // byte offset in original text
+	start        int  // byte offset in the split text
+	end          int  // byte offset in the split text
 	isAddedToken bool // true if this segment matches an added token
 	tokenID      int  // only valid if isAddedToken is true
+
+	// Position of the added token without the whitespace it takes, for post-processors that trim offsets.
+	trimmedStart, trimmedEnd int
 }
 
 // splitOnAddedTokens splits text into segments of added tokens and regular text.
-// Added tokens are matched greedily (longest first).
-func (t *Tokenizer) splitOnAddedTokens(text string) []textSegment {
+// Added tokens are matched greedily, so entries must be sorted longest-first. A token takes the
+// whitespace on its left (Lstrip) or right (Rstrip), and SingleWord tokens don't match inside words.
+func splitOnAddedTokens(text string, entries []addedTokenEntry) []textSegment {
 	if len(text) == 0 {
 		return nil
 	}
-	if len(t.addedTokensSorted) == 0 {
+	if len(entries) == 0 {
 		return []textSegment{{start: 0, end: len(text)}}
 	}
 
@@ -475,29 +498,41 @@ func (t *Tokenizer) splitOnAddedTokens(text string) []textSegment {
 	pos := 0
 
 	for pos < len(text) {
-		matched := false
-		for _, entry := range t.addedTokensSorted {
-			if pos+len(entry.content) <= len(text) && text[pos:pos+len(entry.content)] == entry.content {
-				// Flush any preceding regular text
-				if regularStart < pos {
-					segments = append(segments, textSegment{start: regularStart, end: pos})
-				}
-				segments = append(segments, textSegment{
-					start:        pos,
-					end:          pos + len(entry.content),
-					isAddedToken: true,
-					tokenID:      entry.id,
-				})
-				pos += len(entry.content)
-				regularStart = pos
-				matched = true
-				break
-			}
-		}
-		if !matched {
+		i := slices.IndexFunc(entries, func(entry addedTokenEntry) bool {
+			return entry.pattern != "" && strings.HasPrefix(text[pos:], entry.pattern)
+		})
+		if i < 0 {
 			_, size := utf8.DecodeRuneInString(text[pos:])
 			pos += size
+			continue
 		}
+		entry := &entries[i]
+		matchStart, matchEnd := pos, pos+len(entry.pattern)
+		start, end := matchStart, matchEnd
+		pos = end
+		if entry.SingleWord {
+			before, _ := utf8.DecodeLastRuneInString(text[:start])
+			after, _ := utf8.DecodeRuneInString(text[end:])
+			if start > 0 && isWordChar(before) || end < len(text) && isWordChar(after) {
+				continue
+			}
+		}
+		if entry.Lstrip {
+			// Whitespace that the previous added token took is not available anymore.
+			start = max(regularStart, len(strings.TrimRightFunc(text[:start], unicode.IsSpace)))
+		}
+		if entry.Rstrip {
+			end = len(text) - len(strings.TrimLeftFunc(text[end:], unicode.IsSpace))
+			pos = end
+		}
+		if regularStart < start {
+			segments = append(segments, textSegment{start: regularStart, end: start})
+		}
+		segments = append(segments, textSegment{
+			start: start, end: end, isAddedToken: true, tokenID: entry.ID,
+			trimmedStart: matchStart, trimmedEnd: matchEnd,
+		})
+		regularStart = end
 	}
 
 	// Flush any trailing regular text
@@ -506,6 +541,11 @@ func (t *Tokenizer) splitOnAddedTokens(text string) []textSegment {
 	}
 
 	return segments
+}
+
+// isWordChar reports whether r matches `\w` with Unicode support, unlike `\w` in Go's regexp package.
+func isWordChar(r rune) bool {
+	return unicode.In(r, unicode.L, unicode.M, unicode.Nd, unicode.Nl, unicode.Pc, unicode.Other_Alphabetic, unicode.Join_Control)
 }
 
 // SpecialTokenID returns the ID for a given special token.

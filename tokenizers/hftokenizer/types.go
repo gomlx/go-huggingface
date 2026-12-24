@@ -159,7 +159,7 @@ type Tokenizer struct {
 
 	options api.EncodeOptions
 
-	// addedTokensSorted lists added tokens sorted longest-first for greedy
-	// matching when splitting input text. Derived from addedTokens at construction.
-	addedTokensSorted []addedTokenEntry
+	// rawAddedTokens and normalizedAddedTokens list the added tokens to match in the original
+	// and in the normalized text (AddedToken.Normalized), both sorted longest-first for greedy matching.
+	rawAddedTokens, normalizedAddedTokens []addedTokenEntry
 }

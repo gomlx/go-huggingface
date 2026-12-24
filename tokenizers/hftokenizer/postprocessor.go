@@ -1,6 +1,7 @@
 package hftokenizer
 
 import (
+	"slices"
 	"unicode"
 	"unicode/utf8"
 
@@ -84,6 +85,21 @@ func (t *Tokenizer) applySinglePostProcessor(pp *PostProcessor, ids []int, spans
 		return outIDs, outSpans, outSpecial
 	default:
 		return ids, spans, specialMask
+	}
+}
+
+// trimsOffsets reports whether pp excludes whitespace from the spans of tokens.
+func (pp *PostProcessor) trimsOffsets() bool {
+	if pp == nil {
+		return false
+	}
+	switch pp.Type {
+	case "RobertaProcessing", "ByteLevel":
+		return pp.TrimOffsets == nil || *pp.TrimOffsets
+	case "Sequence":
+		return slices.ContainsFunc(pp.Processors, func(child PostProcessor) bool { return child.trimsOffsets() })
+	default:
+		return false
 	}
 }
 
