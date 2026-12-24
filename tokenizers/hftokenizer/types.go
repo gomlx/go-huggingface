@@ -62,6 +62,8 @@ type PreTokenizer struct {
 	Replacement    string         `json:"replacement"`
 	PrependScheme  string         `json:"prepend_scheme"`
 	Split          *bool          `json:"split"`
+
+	IndividualDigits bool `json:"individual_digits"` // For "Digits": split every digit instead of runs of digits.
 }
 
 // PostProcessor represents the post-processor configuration.

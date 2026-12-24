@@ -1,5 +1,11 @@
 ## Unreleased
 
+- 2026/12/25:
+  - `tokenizers/hftokenizer`:
+    - Added the `Digits` pre-tokenizer, which was ignored and made SmolLM2, StarCoder2 and DeepSeek Coder lose all spaces.
+    - The `Whitespace` pre-tokenizer splits with `\w+|[^\w\s]+`, like HuggingFace; it was the same as `WhitespaceSplit`.
+    - `\s`, `\d` and `\w` match Unicode characters in `Split` and `Replace` regexes, and nested character classes (BLOOM) are supported.
+
 - 2026/12/23:
   - `models/transformer`, `benchmarks/generate`:
     - Added explicit compute-dtype and KV-cache-dtype overrides (`Model.WithDType`, `Model.WithKVCacheDType`, `DFlashModel.WithDType`, `DFlashModel.WithKVCacheDType`, inherited automatically by `Model.LoadDFlash`) enabling half-precision (`BFloat16`/`Float16`) activations and/or KV caches on quantized GGUF models (aligning normalization weight dtypes with explicit `WithDType` overrides so backend fused `FusedLayerNorm` / sandwich-norm kernels fire while retaining `Float32` internal RMS reduction), and wired `-dtype` and `-kv_dtype` flags into `benchmarks/generate`.

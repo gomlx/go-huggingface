@@ -349,7 +349,7 @@ func applyReplaceNormalizer(text string, n *Normalizer) string {
 		return strings.ReplaceAll(text, n.Pattern.String, n.Content)
 	}
 	if n.Pattern.Regex != "" {
-		re, err := regexp.Compile(n.Pattern.Regex)
+		re, err := compileHFRegex(n.Pattern.Regex)
 		if err == nil {
 			return re.ReplaceAllString(text, n.Content)
 		}
@@ -366,7 +366,7 @@ func applyReplaceNormalizerWithOffsets(text string, n *Normalizer) (string, []in
 	if n.Pattern.String != "" {
 		re, err = regexp.Compile(regexp.QuoteMeta(n.Pattern.String))
 	} else if n.Pattern.Regex != "" {
-		re, err = regexp.Compile(n.Pattern.Regex)
+		re, err = compileHFRegex(n.Pattern.Regex)
 	}
 	if re == nil || err != nil {
 		return text, identityOffsets(len(text))
