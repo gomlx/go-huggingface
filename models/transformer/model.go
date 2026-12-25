@@ -7,14 +7,12 @@ import (
 
 	"github.com/gomlx/compute"
 	"github.com/gomlx/compute/dtypes"
-	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support/humanize"
 	"github.com/gomlx/compute/support/xslices"
 	"github.com/gomlx/go-huggingface/hub"
 	"github.com/gomlx/go-huggingface/models/gguf"
 	"github.com/gomlx/go-huggingface/models/safetensors"
 	"github.com/gomlx/go-huggingface/tokenizers"
-	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/layers/attention"
 	"github.com/gomlx/gomlx/ml/model"
 	mltransformer "github.com/gomlx/gomlx/ml/zoo/transformer"
@@ -378,6 +376,11 @@ func (m *Model) LoadStoreFiltered(backend compute.Backend, store *model.Store, f
 
 	isBert := m.Config.ModelType == "bert" || (len(m.Config.Architectures) > 0 && m.Config.Architectures[0] == "BertModel")
 
+	kvSharedStart := -1
+	if m.Config.NumKVSharedLayers > 0 && m.Config.NumHiddenLayers > m.Config.NumKVSharedLayers {
+		kvSharedStart = m.Config.NumHiddenLayers - m.Config.NumKVSharedLayers
+	}
+
 	loadBackend := backend
 	if m.forceFloat32 {
 		loadBackend = nil
@@ -385,6 +388,10 @@ func (m *Model) LoadStoreFiltered(backend compute.Backend, store *model.Store, f
 	for tensorAndName, err := range safetensors.IterTensorsFromRepoWithMMap(loadBackend, m.Repo, m.UseMMap()) {
 		if err != nil {
 			return errors.WithMessagef(err, "failed loading variables of models %q", m.Repo.ID)
+		}
+		if kvSharedStart >= 0 && isUnusedKVSharedTensor(tensorAndName.Name, kvSharedStart) {
+			tensorAndName.Tensor.FinalizeAll()
+			continue
 		}
 		scopePath, varName, ok := mapTensorName(tensorAndName.Name)
 		if !ok {
@@ -450,58 +457,50 @@ func (m *Model) LoadStoreFiltered(backend compute.Backend, store *model.Store, f
 	m.totalParameters = &totalParams
 	m.totalBytes = &totalBytes
 
-	// Tie word embeddings if configured (or if Gemma/LLaMA)
-	tieEmbeddings := false
-	if m.Config.ModelType == "gemma" || m.Config.ModelType == "gemma2" || m.Config.ModelType == "gemma3" || m.Config.ModelType == "gemma4" || m.Config.ModelType == "llama" {
-		tieEmbeddings = true
-	} else if m.Config.TieWordEmbeddings != nil {
-		tieEmbeddings = *m.Config.TieWordEmbeddings
-	} else if tieVal, ok := m.Config.Extra["tie_word_embeddings"]; ok {
-		if b, ok := tieVal.(bool); ok {
-			tieEmbeddings = b
-		}
-	}
-
-	if tieEmbeddings {
-		embedVar := store.GetVariable("/token_embed/embeddings")
-		if embedVar != nil && store.GetVariable("/output/dense/weights") == nil {
-			embedTensor, err := embedVar.Value()
-			if err != nil {
-				return err
-			}
-			shape := embedTensor.Shape()
-			vocabSize := shape.Dimensions[0]
-			hiddenSize := shape.Dimensions[1]
-
-			transposedShape := shapes.Make(shape.DType, hiddenSize, vocabSize)
-			transposedTensor := tensors.FromShape(transposedShape)
-
-			elemSize := int(shape.ByteSize() / int64(shape.Size()))
-			var copyErr error
-			err = embedTensor.ConstBytes(func(srcBytes []byte) {
-				copyErr = transposedTensor.MutableBytes(func(dstBytes []byte) {
-					for v := 0; v < vocabSize; v++ {
-						for h := 0; h < hiddenSize; h++ {
-							srcIdx := (v*hiddenSize + h) * elemSize
-							dstIdx := (h*vocabSize + v) * elemSize
-							copy(dstBytes[dstIdx:dstIdx+elemSize], srcBytes[srcIdx:srcIdx+elemSize])
-						}
-					}
-				})
-			})
-			if err != nil {
-				return err
-			}
-			if copyErr != nil {
-				return copyErr
-			}
-
-			outputScope := store.RootScope().In("output").In("dense")
-			outputScope.VariableWithValue("weights", transposedTensor)
-		}
-	}
-
+	// Note: when m.isTieWordEmbeddings() is true and lm_head.weight is omitted from the checkpoint,
+	// CreateGoMLXModel enables tm.WithTieWordEmbeddings(true) so LogitsFromEmbeddings directly
+	// reuses /token_embed/embeddings with DenseLayoutOutputsInput (zero VRAM duplication and zero
+	// CPU transpose).
 	return nil
+}
+
+// isTieWordEmbeddings reports whether the model shares /token_embed/embeddings as its LM head
+// projection when no explicit lm_head.weight tensor is present.
+func (m *Model) isTieWordEmbeddings() bool {
+	if m.Config.TieWordEmbeddings != nil {
+		return *m.Config.TieWordEmbeddings
+	}
+	if tieVal, ok := m.Config.Extra["tie_word_embeddings"]; ok {
+		if b, ok := tieVal.(bool); ok {
+			return b
+		}
+	}
+	switch m.Config.ModelType {
+	case "gemma", "gemma2", "gemma3", "gemma4", "gemma4_text", "llama":
+		return true
+	}
+	return false
+}
+
+// isUnusedKVSharedTensor reports whether safetensorsName is a K/V projection or K-norm weight
+// belonging to a KV-shared layer (layerNum >= kvSharedStart), which reuses KV states from an
+// earlier layer and never executes its own K/V projections.
+func isUnusedKVSharedTensor(safetensorsName string, kvSharedStart int) bool {
+	name := strings.TrimPrefix(safetensorsName, "model.language_model.")
+	name = strings.TrimPrefix(name, "language_model.model.")
+	name = strings.TrimPrefix(name, "language_model.")
+	name = strings.TrimPrefix(name, "model.")
+	var layerNum int
+	var sub string
+	if n, err := fmt.Sscanf(name, "layers.%d.self_attn.%s", &layerNum, &sub); n == 2 && err == nil {
+		if layerNum >= kvSharedStart {
+			switch sub {
+			case "k_proj.weight", "k_proj.bias", "v_proj.weight", "v_proj.bias", "k_norm.weight":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Description returns a string summarizing the model architecture, size, and loaded configurations.

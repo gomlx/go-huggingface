@@ -2,7 +2,6 @@ package hftokenizer
 
 import (
 	"fmt"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/gomlx/go-huggingface/tokenizers/api"
@@ -124,6 +123,62 @@ func (t *Tokenizer) wordPieceTokenizeWithSpans(word wordWithOffset) ([]int, []ap
 	return ids, offsets
 }
 
+// bpeMergeCandidate is a min-heap entry for O(N log N) BPE merging.
+// Ties on rank break by left index ascending so merge order is identical to left-to-right scanning.
+type bpeMergeCandidate struct {
+	rank     int
+	left     int32
+	right    int32
+	leftVer  int32
+	rightVer int32
+}
+
+func bpeCandidateLess(a, b bpeMergeCandidate) bool {
+	if a.rank != b.rank {
+		return a.rank < b.rank
+	}
+	return a.left < b.left
+}
+
+func bpeHeapPush(h []bpeMergeCandidate, item bpeMergeCandidate) []bpeMergeCandidate {
+	h = append(h, item)
+	i := len(h) - 1
+	for i > 0 {
+		parent := (i - 1) >> 1
+		if !bpeCandidateLess(h[i], h[parent]) {
+			break
+		}
+		h[i], h[parent] = h[parent], h[i]
+		i = parent
+	}
+	return h
+}
+
+func bpeHeapPop(h []bpeMergeCandidate) (bpeMergeCandidate, []bpeMergeCandidate) {
+	top := h[0]
+	last := len(h) - 1
+	h[0] = h[last]
+	h = h[:last]
+	n := len(h)
+	i := 0
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		smallest := left
+		if right := left + 1; right < n && bpeCandidateLess(h[right], h[left]) {
+			smallest = right
+		}
+		if !bpeCandidateLess(h[smallest], h[i]) {
+			break
+		}
+		h[i], h[smallest] = h[smallest], h[i]
+		i = smallest
+	}
+	return top, h
+}
+
 // bpeTokenizeWithSpans implements BPE tokenization with offset tracking.
 func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.TokenSpan) {
 	text := word.text
@@ -136,71 +191,157 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 		text      string
 		startByte int
 		endByte   int
+		prev      int32
+		next      int32
+		ver       int32
+		dead      bool
 	}
 
 	symbols := make([]symbolWithPos, 0, len(text))
 	for bytePos := 0; bytePos < len(text); {
 		_, size := utf8.DecodeRuneInString(text[bytePos:])
+		idx := int32(len(symbols))
 		symbols = append(symbols, symbolWithPos{
 			text:      text[bytePos : bytePos+size],
 			startByte: bytePos,
 			endByte:   bytePos + size,
+			prev:      idx - 1,
+			next:      idx + 1,
 		})
 		bytePos += size
 	}
+	n := len(symbols)
+	if n == 0 {
+		return nil, nil
+	}
+	symbols[n-1].next = -1
 
 	// Add end-of-word suffix if configured
-	if t.tokenizer.Model.EndOfWordSuffix != "" && len(symbols) > 0 {
-		symbols[len(symbols)-1].text += t.tokenizer.Model.EndOfWordSuffix
+	hasEndSuffix := t.tokenizer.Model.EndOfWordSuffix != ""
+	if hasEndSuffix {
+		symbols[n-1].text += t.tokenizer.Model.EndOfWordSuffix
 	}
 
 	// If word is a single symbol that exists in vocab, return it
-	if len(symbols) == 1 {
+	if n == 1 {
 		if id, ok := t.tokenizer.Model.Vocab[symbols[0].text]; ok {
 			return []int{id}, []api.TokenSpan{{Start: word.start, End: word.end}}
 		}
 	}
 
-	// Apply BPE merges
-	for len(symbols) > 1 {
-		// Find best pair to merge
-		bestPair := ""
-		bestRank := -1
-		bestIdx := -1
-
-		for i := 0; i < len(symbols)-1; i++ {
-			pair := symbols[i].text + " " + symbols[i+1].text
-			if rank, ok := t.mergeRanks[pair]; ok {
-				if bestRank == -1 || rank < bestRank {
-					bestPair = pair
-					bestRank = rank
-					bestIdx = i
-				}
-			}
+	mergeText := func(u, v int32) string {
+		if !hasEndSuffix || symbols[v].next != -1 {
+			return text[symbols[u].startByte:symbols[v].endByte]
 		}
-
-		if bestIdx == -1 {
-			break // No more merges possible
-		}
-
-		// Apply the merge
-		merged := strings.Replace(bestPair, " ", "", 1)
-		newSymbols := make([]symbolWithPos, 0, len(symbols)-1)
-		newSymbols = append(newSymbols, symbols[:bestIdx]...)
-		newSymbols = append(newSymbols, symbolWithPos{
-			text:      merged,
-			startByte: symbols[bestIdx].startByte,
-			endByte:   symbols[bestIdx+1].endByte,
-		})
-		newSymbols = append(newSymbols, symbols[bestIdx+2:]...)
-		symbols = newSymbols
+		return symbols[u].text + symbols[v].text
 	}
 
-	// Convert symbols to IDs with offsets
-	var ids []int
-	var offsets []api.TokenSpan
+	if n <= 16 {
+		// Small-word fast path: zero-allocation pair lookup with in-place slice compaction.
+		for len(symbols) > 1 {
+			bestRank := -1
+			bestIdx := -1
+			for i := 0; i < len(symbols)-1; i++ {
+				if rank, ok := t.mergeRanks[bpePair{left: symbols[i].text, right: symbols[i+1].text}]; ok {
+					if bestRank == -1 || rank < bestRank {
+						bestRank = rank
+						bestIdx = i
+					}
+				}
+			}
+			if bestIdx == -1 {
+				break
+			}
+			var merged string
+			if !hasEndSuffix || bestIdx+1 < len(symbols)-1 {
+				merged = text[symbols[bestIdx].startByte:symbols[bestIdx+1].endByte]
+			} else {
+				merged = symbols[bestIdx].text + symbols[bestIdx+1].text
+			}
+			symbols[bestIdx].text = merged
+			symbols[bestIdx].endByte = symbols[bestIdx+1].endByte
+			copy(symbols[bestIdx+1:], symbols[bestIdx+2:])
+			symbols = symbols[:len(symbols)-1]
+		}
+		ids := make([]int, 0, len(symbols))
+		offsets := make([]api.TokenSpan, 0, len(symbols))
+		for _, sym := range symbols {
+			if id, ok := t.tokenizer.Model.Vocab[sym.text]; ok {
+				ids = append(ids, id)
+			} else if t.unkID >= 0 {
+				ids = append(ids, t.unkID)
+			} else {
+				continue
+			}
+			offsets = append(offsets, word.spanForSubword(sym.startByte, sym.endByte))
+		}
+		return ids, offsets
+	}
 
-	for _, sym := range symbols {
+	// O(N log N) doubly-linked list + typed min-heap BPE merging (exact same merge order
+	// as left-to-right scanning, zero string allocations for merged subwords).
+	heapBuf := make([]bpeMergeCandidate, 0, n)
+	for i := 0; i < n-1; i++ {
+		if rank, ok := t.mergeRanks[bpePair{left: symbols[i].text, right: symbols[i+1].text}]; ok {
+			heapBuf = bpeHeapPush(heapBuf, bpeMergeCandidate{
+				rank:  rank,
+				left:  int32(i),
+				right: int32(i + 1),
+			})
+		}
+	}
+
+	for len(heapBuf) > 0 {
+		var cand bpeMergeCandidate
+		cand, heapBuf = bpeHeapPop(heapBuf)
+		u, v := cand.left, cand.right
+		if symbols[u].dead || symbols[v].dead ||
+			symbols[u].next != v ||
+			symbols[u].ver != cand.leftVer || symbols[v].ver != cand.rightVer {
+			continue
+		}
+
+		// Merge v into u.
+		symbols[u].text = mergeText(u, v)
+		symbols[u].endByte = symbols[v].endByte
+		symbols[u].ver++
+		nxt := symbols[v].next
+		symbols[u].next = nxt
+		symbols[v].dead = true
+		if nxt >= 0 {
+			symbols[nxt].prev = u
+		}
+
+		// Enqueue newly formed neighbor pairs.
+		if p := symbols[u].prev; p >= 0 {
+			if rank, ok := t.mergeRanks[bpePair{left: symbols[p].text, right: symbols[u].text}]; ok {
+				heapBuf = bpeHeapPush(heapBuf, bpeMergeCandidate{
+					rank:     rank,
+					left:     p,
+					right:    u,
+					leftVer:  symbols[p].ver,
+					rightVer: symbols[u].ver,
+				})
+			}
+		}
+		if nxt >= 0 {
+			if rank, ok := t.mergeRanks[bpePair{left: symbols[u].text, right: symbols[nxt].text}]; ok {
+				heapBuf = bpeHeapPush(heapBuf, bpeMergeCandidate{
+					rank:     rank,
+					left:     u,
+					right:    nxt,
+					leftVer:  symbols[u].ver,
+					rightVer: symbols[nxt].ver,
+				})
+			}
+		}
+	}
+
+	// Walk surviving linked list from head (index 0 is always alive).
+	ids := make([]int, 0, n/2+1)
+	offsets := make([]api.TokenSpan, 0, n/2+1)
+	for cur := int32(0); cur >= 0; cur = symbols[cur].next {
+		sym := &symbols[cur]
 		if id, ok := t.tokenizer.Model.Vocab[sym.text]; ok {
 			ids = append(ids, id)
 		} else if t.unkID >= 0 {
@@ -208,7 +349,6 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 		} else {
 			continue
 		}
-
 		offsets = append(offsets, word.spanForSubword(sym.startByte, sym.endByte))
 	}
 

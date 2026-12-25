@@ -1,5 +1,12 @@
 ## Unreleased
 
+- 2026/12/25:
+  - `models/transformer`:
+    - Eliminated the CPU transpose and VRAM duplication of tied word embeddings in `LoadStoreFiltered` (`-768 MiB` VRAM and `-1.5 s` load time on Gemma 4 E2B) by configuring `tm.WithTieWordEmbeddings(...)` in `CreateGoMLXModel` so `LogitsFromEmbeddings` shares `/token_embed/embeddings` directly (`DenseLayoutOutputsInput`).
+    - Skipped loading unused `layers.{N}.self_attn.{k_proj,v_proj,k_norm}` tensors for KV-shared layers (`N >= NumHiddenLayers - NumKVSharedLayers`, `-40 MiB` VRAM on Gemma 4 E2B).
+  - `tokenizers/hftokenizer`:
+    - Replaced $O(N^2)$ string-concatenation BPE merging in `bpeTokenizeWithSpans` with `map[bpePair]int`, zero-allocation substring merges, a fast in-place path for short words (`<= 16` runes), and a versioned doubly-linked-list + typed binary min-heap ($O(N \log N)$ with exact left-to-right tie-breaking parity), accelerating full-prompt Gemma 4 BPE encoding **`221×`** (`259 ms → 1.17 ms` for 4,464 chars). Added `TestBPEHeapMatchesBruteForceAndLongInput`.
+
 - 2026/12/23:
   - `models/transformer`, `benchmarks/generate`:
     - Added explicit compute-dtype and KV-cache-dtype overrides (`Model.WithDType`, `Model.WithKVCacheDType`, `DFlashModel.WithDType`, `DFlashModel.WithKVCacheDType`, inherited automatically by `Model.LoadDFlash`) enabling half-precision (`BFloat16`/`Float16`) activations and/or KV caches on quantized GGUF models (aligning normalization weight dtypes with explicit `WithDType` overrides so backend fused `FusedLayerNorm` / sandwich-norm kernels fire while retaining `Float32` internal RMS reduction), and wired `-dtype` and `-kv_dtype` flags into `benchmarks/generate`.
