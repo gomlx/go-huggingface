@@ -14,17 +14,17 @@ func compileDecoderRegex(decoder *Decoder) error {
 		return nil
 	}
 
-	pattern := ""
 	if decoder.Pattern != nil {
+		var re *regexp.Regexp
+		var err error
+		var pattern string
 		if decoder.Pattern.Regex != "" {
 			pattern = decoder.Pattern.Regex
-		} else {
+			re, err = compileHFRegex(pattern)
+		} else if decoder.Pattern.String != "" {
 			pattern = regexp.QuoteMeta(decoder.Pattern.String)
+			re, err = regexp.Compile(pattern)
 		}
-	}
-	if pattern != "" {
-		// Go regexes use RE2 standard, but some tokenizers use PCRE. We could fallback to https://github.com/dlclark/regexp2 in the future for PCRE support.
-		re, err := regexp.Compile(pattern)
 		if err != nil {
 			return errors.Wrapf(err, "failed to compile regex %q: Go regex used here doesn't support PCRE lookahead/behind expressions, please open an issue to add support for this type of regex", pattern)
 		}
