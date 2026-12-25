@@ -52,7 +52,11 @@ func parsePrecompiledCharsmap(data []byte) (*precompiledCharsmap, error) {
 	if trieSize == 0 || trieSize%4 != 0 || trieSize > uint64(len(data)) {
 		return nil, errors.Errorf("precompiled_charsmap has a trie of %d bytes, but %d bytes of data", trieSize, len(data))
 	}
-	m := &precompiledCharsmap{trie: make([]uint32, trieSize/4), replacements: data[trieSize:]}
+	replacements := data[trieSize:]
+	if !utf8.Valid(replacements) {
+		return nil, errors.New("precompiled_charsmap replacements are not valid UTF-8")
+	}
+	m := &precompiledCharsmap{trie: make([]uint32, trieSize/4), replacements: replacements}
 	for i := range m.trie {
 		m.trie[i] = binary.LittleEndian.Uint32(data[4*i:])
 	}
@@ -86,6 +90,9 @@ func (m *precompiledCharsmap) lookup(s string) (string, bool) {
 		if start > uint64(len(m.replacements)) {
 			return "", false
 		}
+		if start < uint64(len(m.replacements)) && !utf8.RuneStart(m.replacements[start]) {
+			return "", false
+		}
 		replacement, _, _ := bytes.Cut(m.replacements[start:], []byte{0})
 		return string(replacement), true
 	}
@@ -98,21 +105,30 @@ func applyPrecompiledNormalizerWithOffsets(text string, n *Normalizer) (string, 
 		return text, identityOffsets(len(text))
 	}
 	var result strings.Builder
+	result.Grow(len(text))
 	offsets := make([]int, 0, len(text))
 
 	// replace writes the replacement for text[start:end]. Its characters map one by one to the replaced ones, and
-	// any further characters map to the last replaced one.
+	// any further characters map to the last replaced one. For the last rune of replacement, trailing UTF-8 bytes
+	// map to end-1 so token end spans cover the entire replaced cluster when a multi-rune cluster contracts to a
+	// multi-byte rune (e.g. "e\u0301" -> "é").
 	replace := func(replacement string, start, end int) {
 		_, size := utf8.DecodeRuneInString(text[start:end])
-		for _, r := range replacement {
+		for i := 0; i < len(replacement); {
+			_, rLen := utf8.DecodeRuneInString(replacement[i:])
+			lastOrig := start + size - 1
+			if i+rLen == len(replacement) {
+				lastOrig = end - 1
+			}
 			offsets = append(offsets, start)
-			for range utf8.RuneLen(r) - 1 {
-				offsets = append(offsets, start+size-1)
+			for range rLen - 1 {
+				offsets = append(offsets, lastOrig)
 			}
 			if start+size < end {
 				start += size
 				_, size = utf8.DecodeRuneInString(text[start:end])
 			}
+			i += rLen
 		}
 		result.WriteString(replacement)
 	}
@@ -122,7 +138,8 @@ func applyPrecompiledNormalizerWithOffsets(text string, n *Normalizer) (string, 
 		var cluster string
 		cluster, _, _, state = uniseg.FirstGraphemeClusterInString(text[start:], state)
 		end := start + len(cluster)
-		if len(cluster) < maxPrecompiledCluster {
+		checkedCluster := len(cluster) < maxPrecompiledCluster
+		if checkedCluster {
 			if replacement, ok := n.precompiled.lookup(cluster); ok {
 				replace(replacement, start, end)
 				start = end
@@ -131,13 +148,16 @@ func applyPrecompiledNormalizerWithOffsets(text string, n *Normalizer) (string, 
 		}
 		for start < end {
 			_, size := utf8.DecodeRuneInString(text[start:end])
-			if replacement, ok := n.precompiled.lookup(text[start : start+size]); ok {
-				replace(replacement, start, start+size)
-			} else {
-				result.WriteString(text[start : start+size])
-				for i := range size {
-					offsets = append(offsets, start+i)
+			if !(checkedCluster && size == len(cluster)) {
+				if replacement, ok := n.precompiled.lookup(text[start : start+size]); ok {
+					replace(replacement, start, start+size)
+					start += size
+					continue
 				}
+			}
+			result.WriteString(text[start : start+size])
+			for i := range size {
+				offsets = append(offsets, start+i)
 			}
 			start += size
 		}

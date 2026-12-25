@@ -154,8 +154,7 @@ func applyNormalizer(text string, n *Normalizer) string {
 		normalized, _ := applyPrecompiledNormalizerWithOffsets(text, n)
 		return normalized
 	case NormalizationStrip:
-		normalized, _ := applyStripNormalizerWithOffsets(text, n)
-		return normalized
+		return applyStripNormalizer(text, n)
 	default:
 		return text
 	}
@@ -361,7 +360,7 @@ func applyStripAccentsNormalizerWithOffsets(text string) (string, []int) {
 
 // --- Strip Normalizer ---
 
-func applyStripNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
+func stripBounds(text string, n *Normalizer) (int, int) {
 	start, end := 0, len(text)
 	if n.StripLeft {
 		start = end - len(strings.TrimLeftFunc(text, unicode.IsSpace))
@@ -369,7 +368,21 @@ func applyStripNormalizerWithOffsets(text string, n *Normalizer) (string, []int)
 	if n.StripRight {
 		end = start + len(strings.TrimRightFunc(text[start:], unicode.IsSpace))
 	}
-	return text[start:end], identityOffsets(len(text))[start:end]
+	return start, end
+}
+
+func applyStripNormalizer(text string, n *Normalizer) string {
+	start, end := stripBounds(text, n)
+	return text[start:end]
+}
+
+func applyStripNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
+	start, end := stripBounds(text, n)
+	offsets := make([]int, end-start)
+	for i := range offsets {
+		offsets[i] = start + i
+	}
+	return text[start:end], offsets
 }
 
 // --- Replace Normalizer ---
