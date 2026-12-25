@@ -137,12 +137,17 @@ type Model struct {
 	EndOfWordSuffix         string         `json:"end_of_word_suffix"`
 }
 
+type bpePair struct {
+	left  string
+	right string
+}
+
 // Tokenizer implements the api.Tokenizer interface for HuggingFace tokenizer.json files.
 type Tokenizer struct {
 	config     *api.Config
 	tokenizer  *TokenizerJSON
 	idToToken  map[int]string
-	mergeRanks map[string]int // For BPE: maps "token1 token2" to merge priority
+	mergeRanks map[bpePair]int // For BPE: maps (token1, token2) to merge priority
 
 	unigramMaxPiece int     // Longest Unigram piece in bytes.
 	unigramUnkScore float64 // Score of an unknown character: lowest piece score minus 10, as in HuggingFace.

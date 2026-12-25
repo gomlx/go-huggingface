@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"sort"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -230,9 +231,11 @@ func NewFromStruct(config *api.Config, tj *TokenizerJSON) (*Tokenizer, error) {
 
 	// Build merge ranks for BPE
 	if tj.Model.Type == "BPE" {
-		t.mergeRanks = make(map[string]int)
+		t.mergeRanks = make(map[bpePair]int, len(tj.Model.Merges))
 		for i, merge := range tj.Model.Merges {
-			t.mergeRanks[merge] = i
+			if left, right, ok := strings.Cut(merge, " "); ok {
+				t.mergeRanks[bpePair{left: left, right: right}] = i
+			}
 		}
 	}
 

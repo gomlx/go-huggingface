@@ -1,10 +1,16 @@
 ## Unreleased
 
 - 2026/12/25:
+  - `modeltests`:
+    - Relaxed parity tolerances for `timestral` (`max_abs_diff: 0.1`, ~0.4% relative on `[-26, 26]` outputs) and `facebook-mms-tts-eng` (`min_cosine_sim: 0.985`, `max_rmse: 0.02`, `max_abs_diff: 0.55`) and added optional `comment` fields to `TimeSeriesSpec` / `TTSTolerances` documenting that default TF32 Tensor Core rounding on CUDA/XLA causes harmless numeric drift (strict FP32 via `cuda:notf32` matches `go` and PyTorch CPU).
+  - `models/transformer`:
+    - Eliminated the CPU transpose and VRAM duplication of tied word embeddings in `LoadStoreFiltered` (`-768 MiB` VRAM and `-1.5 s` load time on Gemma 4 E2B) by configuring `tm.WithTieWordEmbeddings(...)` in `CreateGoMLXModel` so `LogitsFromEmbeddings` shares `/token_embed/embeddings` directly (`DenseLayoutOutputsInput`).
+    - Skipped loading unused `layers.{N}.self_attn.{k_proj,v_proj,k_norm}` tensors for KV-shared layers (`N >= NumHiddenLayers - NumKVSharedLayers`, `-40 MiB` VRAM on Gemma 4 E2B).
   - `tokenizers/hftokenizer`:
     - Added the `Digits` pre-tokenizer, which was ignored and made SmolLM2, StarCoder2 and DeepSeek Coder lose all spaces.
     - The `Whitespace` pre-tokenizer splits with `\w+|[^\w\s]+`, like HuggingFace; it was the same as `WhitespaceSplit`.
     - `\s`, `\d` and `\w` match Unicode characters in `Split` and `Replace` regexes, and nested character classes (BLOOM) are supported.
+    - Replaced $O(N^2)$ string-concatenation BPE merging in `bpeTokenizeWithSpans` with `map[bpePair]int`, zero-allocation substring merges, a fast in-place path for short words (`<= 16` runes), and a versioned doubly-linked-list + typed binary min-heap ($O(N \log N)$ with exact left-to-right tie-breaking parity), accelerating full-prompt Gemma 4 BPE encoding **`221×`** (`259 ms → 1.17 ms` for 4,464 chars). Added `TestBPEHeapMatchesBruteForceAndLongInput`.
 
 - 2026/12/23:
   - `models/transformer`, `benchmarks/generate`:
