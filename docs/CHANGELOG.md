@@ -1,6 +1,8 @@
 ## Unreleased
 
 - 2026/12/25:
+  - `modeltests`:
+    - Relaxed parity tolerances for `timestral` (`max_abs_diff: 0.1`, ~0.4% relative on `[-26, 26]` outputs) and `facebook-mms-tts-eng` (`min_cosine_sim: 0.985`, `max_rmse: 0.02`, `max_abs_diff: 0.55`) and added optional `comment` fields to `TimeSeriesSpec` / `TTSTolerances` documenting that default TF32 Tensor Core rounding on CUDA/XLA causes harmless numeric drift (strict FP32 via `cuda:notf32` matches `go` and PyTorch CPU).
   - `models/transformer`:
     - Eliminated the CPU transpose and VRAM duplication of tied word embeddings in `LoadStoreFiltered` (`-768 MiB` VRAM and `-1.5 s` load time on Gemma 4 E2B) by configuring `tm.WithTieWordEmbeddings(...)` in `CreateGoMLXModel` so `LogitsFromEmbeddings` shares `/token_embed/embeddings` directly (`DenseLayoutOutputsInput`).
     - Skipped loading unused `layers.{N}.self_attn.{k_proj,v_proj,k_norm}` tensors for KV-shared layers (`N >= NumHiddenLayers - NumKVSharedLayers`, `-40 MiB` VRAM on Gemma 4 E2B).
