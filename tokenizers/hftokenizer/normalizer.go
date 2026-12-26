@@ -341,7 +341,7 @@ func applyStripAccentsNormalizer(text string) string {
 }
 
 func applyStripAccentsNormalizerWithOffsets(text string) (string, []int) {
-	// NFD then remove combining marks
+	// NFD then remove combining marks, emitting one offset per output UTF-8 byte.
 	nfd := norm.NFD.String(text)
 	var result strings.Builder
 	var offsets []int
@@ -350,7 +350,9 @@ func applyStripAccentsNormalizerWithOffsets(text string) (string, []int) {
 		runeLen := utf8.RuneLen(r)
 		if !unicode.Is(unicode.Mn, r) {
 			result.WriteRune(r)
-			offsets = append(offsets, origPos)
+			for range runeLen {
+				offsets = append(offsets, origPos)
+			}
 		}
 		origPos += runeLen
 	}
@@ -544,13 +546,13 @@ func remapOffsetsFromNFD(original string, nfdOffsets []int) []int {
 		return nfdOffsets // No change in length, direct mapping
 	}
 
-	// Build mapping from NFD position to original position
+	// Build per-byte mapping from NFD position to original position
 	nfdToOrig := make([]int, len(nfd))
 	origPos := 0
 	nfdPos := 0
 	for _, r := range original {
-		nfdRunes := []rune(norm.NFD.String(string(r)))
-		for range nfdRunes {
+		nfdStr := norm.NFD.String(string(r))
+		for range len(nfdStr) {
 			if nfdPos < len(nfdToOrig) {
 				nfdToOrig[nfdPos] = origPos
 				nfdPos++

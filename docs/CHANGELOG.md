@@ -7,6 +7,7 @@
     - Eliminated the CPU transpose and VRAM duplication of tied word embeddings in `LoadStoreFiltered` (`-768 MiB` VRAM and `-1.5 s` load time on Gemma 4 E2B) by configuring `tm.WithTieWordEmbeddings(...)` in `CreateGoMLXModel` so `LogitsFromEmbeddings` shares `/token_embed/embeddings` directly (`DenseLayoutOutputsInput`).
     - Skipped loading unused `layers.{N}.self_attn.{k_proj,v_proj,k_norm}` tensors for KV-shared layers (`N >= NumHiddenLayers - NumKVSharedLayers`, `-40 MiB` VRAM on Gemma 4 E2B).
   - `tokenizers/hftokenizer`:
+    - Added tokens honor `lstrip`, `rstrip`, `single_word` and `normalized` (e.g. no extra `Ġ` before `<mask>` in RoBERTa).
     - BPE tokenizers with `"pre_tokenizer": null` (Llama 2, TinyLlama, Phi-3, Yi) no longer split on whitespace, so newlines, tabs and runs of spaces are kept.
     - Added the `Prepend` normalizer, `byte_fallback` and `fuse_unk` for BPE, and the `Fuse` decoder; the `Strip` decoder honors `start` and `stop`, and `ByteFallback` replaces invalid UTF-8 like HuggingFace.
     - The `Metaspace` decoder drops the leading space by default, as `prepend_scheme` defaults to `always` (T5).
