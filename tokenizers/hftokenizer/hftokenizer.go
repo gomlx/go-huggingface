@@ -223,15 +223,17 @@ func NewFromStruct(config *api.Config, tj *TokenizerJSON) (*Tokenizer, error) {
 		t.idToToken[id] = token
 	}
 
-	// Build added tokens map and sorted list for splitting
+	// Build added tokens map and sorted lists for splitting
 	for _, at := range tj.AddedTokens {
 		t.addedTokens[at.Content] = at.ID
 		t.idToToken[at.ID] = at.Content
 		entry := addedTokenEntry{AddedToken: at, pattern: at.Content}
 		if at.Normalized {
 			entry.pattern = t.Normalize(at.Content)
-			t.normalizedAddedTokens = append(t.normalizedAddedTokens, entry)
-		} else {
+			if entry.pattern != "" {
+				t.normalizedAddedTokens = append(t.normalizedAddedTokens, entry)
+			}
+		} else if entry.pattern != "" {
 			t.rawAddedTokens = append(t.rawAddedTokens, entry)
 		}
 	}
@@ -444,10 +446,18 @@ func (t *Tokenizer) encodeCore(text string) api.AnnotatedEncoding {
 			if sub.isAddedToken && trimsOffsets {
 				sub.start, sub.end = sub.trimmedStart, sub.trimmedEnd
 			}
-			subText, subOffsets := normalized[sub.start:sub.end], normOffsets[sub.start:sub.end]
+			subText := normalized[sub.start:sub.end]
+			var subOffsets []int
+			if sub.end <= len(normOffsets) {
+				subOffsets = normOffsets[sub.start:sub.end]
+			}
 			if sub.isAddedToken {
+				span := api.TokenSpan{Start: seg.start, End: seg.end}
+				if len(subOffsets) > 0 {
+					span = api.TokenSpan{Start: subOffsets[0], End: subOffsets[len(subOffsets)-1] + 1}
+				}
 				ids = append(ids, sub.tokenID)
-				spans = append(spans, api.TokenSpan{Start: subOffsets[0], End: subOffsets[len(subOffsets)-1] + 1})
+				spans = append(spans, span)
 				continue
 			}
 			for _, word := range t.preTokenizeWithOffsets(subText, subOffsets) {
@@ -515,7 +525,7 @@ func splitOnAddedTokens(text string, entries []addedTokenEntry) []textSegment {
 
 	for pos < len(text) {
 		i := slices.IndexFunc(entries, func(entry addedTokenEntry) bool {
-			return entry.pattern != "" && strings.HasPrefix(text[pos:], entry.pattern)
+			return strings.HasPrefix(text[pos:], entry.pattern)
 		})
 		if i < 0 {
 			_, size := utf8.DecodeRuneInString(text[pos:])

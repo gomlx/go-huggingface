@@ -23,11 +23,6 @@ func (word *wordWithOffset) spanForSubword(startByte, endByte int) api.TokenSpan
 
 // tokenizeWordWithSpans tokenizes a single word and returns IDs with their offsets.
 func (t *Tokenizer) tokenizeWordWithSpans(word wordWithOffset) ([]int, []api.TokenSpan) {
-	// First check if word is an added token
-	if id, ok := t.addedTokens[word.text]; ok {
-		return []int{id}, []api.TokenSpan{{Start: word.start, End: word.end}}
-	}
-
 	switch t.tokenizer.Model.Type {
 	case "WordPiece":
 		return t.wordPieceTokenizeWithSpans(word)

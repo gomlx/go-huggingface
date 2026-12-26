@@ -74,3 +74,67 @@ func TestAddedTokens_RobertaMask(t *testing.T) {
 		t.Errorf("got spans %v, want %v", got.Spans, want)
 	}
 }
+
+// TestAddedTokens_NoPostSplitBypass verifies that an added token rejected during added-token
+// extraction (due to normalized: false or single_word: true) is not re-matched after
+// normalization or pre-tokenization.
+func TestAddedTokens_NoPostSplitBypass(t *testing.T) {
+	t.Run("normalized false not matched after lowercasing", func(t *testing.T) {
+		tok, err := NewFromContent(nil, []byte(`{
+			"added_tokens": [{"id": 8, "content": "paris", "normalized": false}],
+			"normalizer": {"type": "Lowercase"},
+			"pre_tokenizer": {"type": "WhitespaceSplit"},
+			"model": {"type": "WordPiece", "unk_token": "[UNK]", "vocab": {"[UNK]": 0, "p": 1, "##aris": 2}}
+		}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := tok.Encode("paris"), []int{8}; !slices.Equal(got, want) {
+			t.Errorf("Encode(\"paris\") = %v, want %v", got, want)
+		}
+		if got, want := tok.Encode("PARIS"), []int{1, 2}; !slices.Equal(got, want) {
+			t.Errorf("Encode(\"PARIS\") = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("single_word not matched after pre-tokenizer split", func(t *testing.T) {
+		tok, err := NewFromContent(nil, []byte(`{
+			"added_tokens": [{"id": 7, "content": "ent", "single_word": true}],
+			"pre_tokenizer": {"type": "Digits", "individual_digits": false},
+			"model": {"type": "WordPiece", "unk_token": "[UNK]", "vocab": {"[UNK]": 0, "1": 1, "e": 2, "##nt": 3}}
+		}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := tok.Encode("1ent"), []int{1, 2, 3}; !slices.Equal(got, want) {
+			t.Errorf("Encode(\"1ent\") = %v, want %v", got, want)
+		}
+		if got, want := tok.Encode("ent"), []int{7}; !slices.Equal(got, want) {
+			t.Errorf("Encode(\"ent\") = %v, want %v", got, want)
+		}
+	})
+}
+
+// TestAddedTokens_StripAccentsMultiByte verifies that multi-byte UTF-8 input with StripAccents
+// and empty normalized added-token patterns do not panic and produce valid spans.
+func TestAddedTokens_StripAccentsMultiByte(t *testing.T) {
+	tok, err := NewFromContent(nil, []byte(`{
+		"added_tokens": [{"id": 5, "content": "\u0301", "normalized": true}],
+		"normalizer": {"type": "StripAccents"},
+		"pre_tokenizer": {"type": "WhitespaceSplit"},
+		"model": {"type": "WordPiece", "unk_token": "[UNK]", "vocab": {"[UNK]": 0, "λ": 1, "e": 2}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tok.With(api.EncodeOptions{IncludeSpans: true}); err != nil {
+		t.Fatal(err)
+	}
+	got := tok.EncodeWithAnnotations("é λ")
+	if want := []int{2, 1}; !slices.Equal(got.IDs, want) {
+		t.Errorf("got ids %v, want %v", got.IDs, want)
+	}
+	if len(got.Spans) != 2 {
+		t.Fatalf("got %d spans %v, want 2", len(got.Spans), got.Spans)
+	}
+}
