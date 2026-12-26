@@ -8,6 +8,7 @@ package hftokenizer
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"sort"
@@ -192,6 +193,9 @@ func NewFromStruct(config *api.Config, tj *TokenizerJSON) (*Tokenizer, error) {
 	default:
 		return nil, errors.Errorf("hftokenizer: unsupported model type %q", tj.Model.Type)
 	}
+	if err := parsePrecompiledCharsmaps(tj.Normalizer); err != nil {
+		return nil, err
+	}
 	err := compileDecoderRegex(tj.Decoder)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to compile decoder regex")
@@ -238,11 +242,23 @@ func NewFromStruct(config *api.Config, tj *TokenizerJSON) (*Tokenizer, error) {
 		})
 	}
 
-	// Build merge ranks for BPE
+	// Build merge ranks and byte fallback table for BPE
 	if tj.Model.Type == "BPE" {
-		t.mergeRanks = make(map[string]int)
+		t.mergeRanks = make(map[bpePair]int, len(tj.Model.Merges))
 		for i, merge := range tj.Model.Merges {
-			t.mergeRanks[merge] = i
+			if left, right, ok := strings.Cut(merge, " "); ok {
+				t.mergeRanks[bpePair{left: left, right: right}] = i
+			}
+		}
+		if tj.Model.ByteFallback {
+			for b := range 256 {
+				if id, ok := tj.Model.Vocab[fmt.Sprintf("<0x%02X>", b)]; ok {
+					t.byteFallbackVocab[b] = id
+					t.hasByteFallback = true
+				} else {
+					t.byteFallbackVocab[b] = -1
+				}
+			}
 		}
 	}
 

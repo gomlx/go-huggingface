@@ -32,6 +32,14 @@ type AddedToken struct {
 
 // Normalizer represents the normalizer configuration.
 type Normalizer struct {
+	// PrecompiledCharsmap holds the character replacement rules of the "Precompiled" normalizer.
+	PrecompiledCharsmap []byte               `json:"precompiled_charsmap"`
+	precompiled         *precompiledCharsmap // Parsed PrecompiledCharsmap.
+
+	// StripLeft and StripRight select the ends that the "Strip" normalizer removes whitespace from.
+	StripLeft  bool `json:"strip_left"`
+	StripRight bool `json:"strip_right"`
+
 	Type               string       `json:"type"`
 	Lowercase          bool         `json:"lowercase"`
 	CleanText          bool         `json:"clean_text"`
@@ -41,6 +49,7 @@ type Normalizer struct {
 	Pattern            *Pattern     `json:"pattern"`
 	Normalizers        []Normalizer `json:"normalizers"`
 	Content            string       `json:"content"`
+	Prepend            string       `json:"prepend"` // String added by the "Prepend" normalizer.
 }
 
 // Pattern for regex-based operations.
@@ -62,6 +71,8 @@ type PreTokenizer struct {
 	Replacement    string         `json:"replacement"`
 	PrependScheme  string         `json:"prepend_scheme"`
 	Split          *bool          `json:"split"`
+
+	IndividualDigits bool `json:"individual_digits"` // For "Digits": split every digit instead of runs of digits.
 }
 
 // PostProcessor represents the post-processor configuration.
@@ -117,6 +128,10 @@ type Decoder struct {
 	PrependScheme string         `json:"prepend_scheme"`
 	Split         bool           `json:"split"`
 	Cleanup       *bool          `json:"cleanup"`
+	Start         int            `json:"start"` // Maximum number of Content characters the "Strip" decoder removes on the left.
+	Stop          int            `json:"stop"`  // Same as Start, on the right.
+
+	AddPrefixSpace *bool `json:"add_prefix_space"` // Older form of PrependScheme.
 }
 
 // Model represents the tokenizer model (WordPiece, BPE, Unigram, or WordLevel).
@@ -135,12 +150,19 @@ type Model struct {
 	EndOfWordSuffix         string         `json:"end_of_word_suffix"`
 }
 
+type bpePair struct {
+	left  string
+	right string
+}
+
 // Tokenizer implements the api.Tokenizer interface for HuggingFace tokenizer.json files.
 type Tokenizer struct {
-	config     *api.Config
-	tokenizer  *TokenizerJSON
-	idToToken  map[int]string
-	mergeRanks map[string]int // For BPE: maps "token1 token2" to merge priority
+	config            *api.Config
+	tokenizer         *TokenizerJSON
+	idToToken         map[int]string
+	mergeRanks        map[bpePair]int // For BPE: maps (token1, token2) to merge priority
+	byteFallbackVocab [256]int        // For BPE byte_fallback: byte -> vocab ID, or -1 if absent.
+	hasByteFallback   bool            // True if BPE byte_fallback is enabled and at least one <0xXX> token exists.
 
 	unigramMaxPiece int     // Longest Unigram piece in bytes.
 	unigramUnkScore float64 // Score of an unknown character: lowest piece score minus 10, as in HuggingFace.

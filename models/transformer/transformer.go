@@ -75,6 +75,7 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 		WithFFNDim(m.Config.IntermediateSize).
 		WithMaxPosEmbed(m.Config.MaxPositionEmbeddings).
 		WithTransposedWeights(true).
+		WithTieWordEmbeddings(!isBert && m.isTieWordEmbeddings()).
 		WithCausalMask(m.useCausalMask)
 
 	if isBert {

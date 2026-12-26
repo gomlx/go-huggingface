@@ -177,6 +177,7 @@ type TimeSeriesSpec struct {
 	SymmetricAveraging bool    `json:"symmetric_averaging"`
 	ClipNonNegative    bool    `json:"clip_non_negative"`
 	MaxAbsDiff         float64 `json:"max_abs_diff,omitempty"` // Default 1e-4
+	Comment            string  `json:"comment,omitempty"`
 }
 
 // TTSSpec configures Text-to-Speech model parity tests (e.g., MMS-TTS / VITS).
@@ -214,6 +215,7 @@ type TTSTolerances struct {
 	MinCosineSim float64 `json:"min_cosine_sim,omitempty"` // Default 0.9999
 	MaxRMSE      float64 `json:"max_rmse,omitempty"`       // Default 0.002
 	MaxAbsDiff   float64 `json:"max_abs_diff,omitempty"`   // Default 0.02
+	Comment      string  `json:"comment,omitempty"`
 }
 
 type loadedSpec struct {

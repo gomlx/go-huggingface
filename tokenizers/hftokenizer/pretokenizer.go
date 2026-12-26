@@ -10,7 +10,15 @@ import (
 // preTokenizeWithOffsets splits text into words with their byte offsets.
 func (t *Tokenizer) preTokenizeWithOffsets(text string, normOffsets []int) []wordWithOffset {
 	if t.tokenizer.PreTokenizer == nil {
-		// Default: split on whitespace
+		switch t.tokenizer.Model.Type {
+		case "BPE", "Unigram":
+			// Without a pre-tokenizer the model gets the whole text, including its whitespace.
+			if text == "" {
+				return nil
+			}
+			return []wordWithOffset{makeWord(text, normOffsets, 0, len(text))}
+		}
+		// Models of whole words: split on whitespace
 		return fieldsWithOffsets(text, normOffsets)
 	}
 	return t.applyPreTokenizerWithOffsets(text, normOffsets, t.tokenizer.PreTokenizer)
@@ -46,13 +54,49 @@ func fieldsWithOffsets(text string, normOffsets []int) []wordWithOffset {
 	return words
 }
 
+// whitespacePreTokenizerRe is the regex of HuggingFace's "Whitespace" pre-tokenizer.
+var whitespacePreTokenizerRe = regexp.MustCompile(translateHFRegex(`\w+|[^\w\s]+`))
+
+// whitespacePreTokenizeWithOffsets drops whitespace and splits the rest into runs of word characters
+// and runs of other characters: "Hello, world!" gives "Hello", ",", "world" and "!".
+func whitespacePreTokenizeWithOffsets(text string, normOffsets []int) []wordWithOffset {
+	var words []wordWithOffset
+	for _, m := range whitespacePreTokenizerRe.FindAllStringIndex(text, -1) {
+		words = append(words, makeWord(text, normOffsets, m[0], m[1]))
+	}
+	return words
+}
+
+// digitsPreTokenizeWithOffsets separates numeric characters from the rest of the text, which is kept as it is,
+// including its whitespace. Consecutive digits stay together unless individual is set.
+func digitsPreTokenizeWithOffsets(text string, normOffsets []int, individual bool) []wordWithOffset {
+	var words []wordWithOffset
+	start, inDigits := 0, false
+	for i, r := range text {
+		isDigit := unicode.IsNumber(r)
+		if i > start && (isDigit != inDigits || isDigit && individual) {
+			words = append(words, makeWord(text, normOffsets, start, i))
+			start = i
+		}
+		inDigits = isDigit
+	}
+	if start < len(text) {
+		words = append(words, makeWord(text, normOffsets, start, len(text)))
+	}
+	return words
+}
+
 // applyPreTokenizerWithOffsets applies pre-tokenization with offset tracking.
 func (t *Tokenizer) applyPreTokenizerWithOffsets(text string, normOffsets []int, pt *PreTokenizer) []wordWithOffset {
 	switch pt.Type {
 	case "BertPreTokenizer":
 		return bertPreTokenizeWithOffsets(text, normOffsets)
-	case "Whitespace", "WhitespaceSplit":
+	case "Whitespace":
+		return whitespacePreTokenizeWithOffsets(text, normOffsets)
+	case "WhitespaceSplit":
 		return fieldsWithOffsets(text, normOffsets)
+	case "Digits":
+		return digitsPreTokenizeWithOffsets(text, normOffsets, pt.IndividualDigits)
 	case "ByteLevel":
 		if pt.AddPrefixSpace && len(text) > 0 && text[0] != ' ' {
 			// Prepend space - adjust offsets, keeping the segment's starting offset.
@@ -373,7 +417,7 @@ func findSplitMatches(text string, pt *PreTokenizer) ([][]int, bool) {
 		return re.FindAllStringIndex(text, -1), true
 	}
 
-	if re, err := regexp.Compile(pt.Pattern.Regex); err == nil {
+	if re, err := compileHFRegex(pt.Pattern.Regex); err == nil {
 		return re.FindAllStringIndex(text, -1), true
 	}
 
@@ -383,7 +427,7 @@ func findSplitMatches(text string, pt *PreTokenizer) ([][]int, bool) {
 	}
 
 	rewritten := strings.Replace(pt.Pattern.Regex, wsLookahead, `(?P<ws_not_S>\s+)`, 1)
-	re, err := regexp.Compile(rewritten)
+	re, err := compileHFRegex(rewritten)
 	if err != nil {
 		return nil, false
 	}
