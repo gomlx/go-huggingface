@@ -468,10 +468,26 @@ func (t *Tokenizer) encodeCore(text string) api.AnnotatedEncoding {
 		}
 	}
 
+	for i, span := range spans {
+		spans[i] = expandToRunes(text, span)
+	}
 	return api.AnnotatedEncoding{
 		IDs:   ids,
 		Spans: spans,
 	}
+}
+
+// expandToRunes extends span to include all bytes of the characters of text it covers only in part.
+// This happens when a character is normalized to a shorter one ("é" to "e"), or when its bytes are split
+// between two tokens.
+func expandToRunes(text string, span api.TokenSpan) api.TokenSpan {
+	for span.Start > 0 && span.Start < len(text) && !utf8.RuneStart(text[span.Start]) {
+		span.Start--
+	}
+	for span.End > 0 && span.End < len(text) && !utf8.RuneStart(text[span.End]) {
+		span.End++
+	}
+	return span
 }
 
 // parseTokenIDTuple parses a JSON [string, int] tuple (e.g., ["[CLS]", 101])

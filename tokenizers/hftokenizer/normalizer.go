@@ -186,9 +186,8 @@ func applyNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
 	case NormalizationStrip:
 		return applyStripNormalizerWithOffsets(text, n)
 	default:
-		// Unknown normalizer - use approximate mapping
-		normalized := applyNormalizer(text, n)
-		return approximateOffsets(text, normalized)
+		// Unknown normalizers leave the text unchanged.
+		return text, identityOffsets(len(text))
 	}
 }
 
@@ -328,36 +327,70 @@ func applyUnicodeNormalizer(text string, n *Normalizer) string {
 }
 
 func applyUnicodeNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
-	// Unicode normalization - approximate mapping
-	normalized := applyUnicodeNormalizer(text, n)
-	return approximateOffsets(text, normalized)
+	switch n.Type {
+	case "NFD":
+		return unicodeNormalizeWithOffsets(text, norm.NFD)
+	case "NFC":
+		return unicodeNormalizeWithOffsets(text, norm.NFC)
+	case "NFKC":
+		return unicodeNormalizeWithOffsets(text, norm.NFKC)
+	case "NFKD":
+		return unicodeNormalizeWithOffsets(text, norm.NFKD)
+	default:
+		return text, identityOffsets(len(text))
+	}
+}
+
+// unicodeNormalizeWithOffsets normalizes text one segment at a time, a segment being a character with its
+// combining marks. Within a segment, the characters of the normalized text map one by one to the original
+// ones, and any further characters map to the last original one, as in HuggingFace tokenizers.
+func unicodeNormalizeWithOffsets(text string, form norm.Form) (string, []int) {
+	if form.IsNormalString(text) {
+		return text, identityOffsets(len(text))
+	}
+	var result strings.Builder
+	offsets := make([]int, 0, len(text))
+	for start := 0; start < len(text); {
+		end := start + form.NextBoundaryInString(text[start:], true)
+		normalized := form.String(text[start:end])
+		result.WriteString(normalized)
+		pos := start
+		for i := 0; i < len(normalized); {
+			_, size := utf8.DecodeRuneInString(normalized[i:])
+			for range size {
+				offsets = append(offsets, pos)
+			}
+			i += size
+			if _, origSize := utf8.DecodeRuneInString(text[pos:end]); pos+origSize < end {
+				pos += origSize
+			}
+		}
+		start = end
+	}
+	return result.String(), offsets
 }
 
 // --- StripAccents Normalizer ---
 
 func applyStripAccentsNormalizer(text string) string {
-	// NFD decomposition then remove combining marks (Mn category)
-	return removeAccents(norm.NFD.String(text))
+	// NFD decomposition then remove combining marks
+	normalized, _ := applyStripAccentsNormalizerWithOffsets(text)
+	return normalized
 }
 
 func applyStripAccentsNormalizerWithOffsets(text string) (string, []int) {
-	// NFD then remove combining marks, emitting one offset per output UTF-8 byte.
-	nfd := norm.NFD.String(text)
+	// NFD then remove combining marks
+	nfd, nfdOffsets := unicodeNormalizeWithOffsets(text, norm.NFD)
 	var result strings.Builder
-	var offsets []int
-	origPos := 0
-	for _, r := range nfd {
-		runeLen := utf8.RuneLen(r)
-		if !unicode.Is(unicode.Mn, r) {
-			result.WriteRune(r)
-			for range runeLen {
-				offsets = append(offsets, origPos)
-			}
+	offsets := make([]int, 0, len(nfd))
+	for i, r := range nfd {
+		if !unicode.Is(unicode.M, r) { // Unlike BertNormalizer, which only removes Mn.
+			_, size := utf8.DecodeRuneInString(nfd[i:])
+			result.WriteString(nfd[i : i+size])
+			offsets = append(offsets, nfdOffsets[i:i+size]...)
 		}
-		origPos += runeLen
 	}
-	// Re-map offsets to original text positions
-	return result.String(), remapOffsetsFromNFD(text, offsets)
+	return result.String(), offsets
 }
 
 // --- Strip Normalizer ---
@@ -436,9 +469,11 @@ func applyReplaceNormalizerWithOffsets(text string, n *Normalizer) (string, []in
 			}
 			result.WriteString(text[cur:mStart])
 		}
-		// For replaced content, map every byte of replacement to mStart
+		// Map every byte of the replacement to the last character it replaces (or the preceding
+		// character for a zero-width match), as in HuggingFace tokenizers.
+		_, lastSize := utf8.DecodeLastRuneInString(text[:mEnd])
 		for range len(n.Content) {
-			offsets = append(offsets, mStart)
+			offsets = append(offsets, mEnd-lastSize)
 		}
 		result.WriteString(n.Content)
 		cur = mEnd
@@ -505,72 +540,6 @@ func applyPrependNormalizerWithOffsets(text string, n *Normalizer) (string, []in
 		offsets[pLen+i] = i
 	}
 	return n.Prepend + text, offsets
-}
-
-// --- Offset mapping utilities ---
-
-// approximateOffsets creates an approximate offset mapping when exact tracking is too complex.
-// It spreads the original text positions evenly across the normalized text using linear interpolation.
-//
-// WARNING: This function produces APPROXIMATE offsets that may not accurately reflect the true
-// character-to-character mapping between original and normalized text. This is used as a fallback
-// for complex normalizers (like certain Unicode normalizations) where exact tracking would require
-// significantly more complexity. For token classification tasks (NER, chunking) that require precise
-// character offsets, consider using tokenizers with simpler normalizers (e.g., Lowercase, BertNormalizer)
-// that support exact offset tracking.
-func approximateOffsets(original, normalized string) (string, []int) {
-	if len(normalized) == 0 {
-		return normalized, nil
-	}
-	if len(original) == 0 {
-		return normalized, make([]int, len(normalized))
-	}
-
-	offsets := make([]int, len(normalized))
-	ratio := float64(len(original)) / float64(len(normalized))
-
-	for i := range offsets {
-		offsets[i] = int(float64(i) * ratio)
-		if offsets[i] >= len(original) {
-			offsets[i] = len(original) - 1
-		}
-	}
-	return normalized, offsets
-}
-
-// remapOffsetsFromNFD maps offsets from NFD-normalized text back to original text positions.
-func remapOffsetsFromNFD(original string, nfdOffsets []int) []int {
-	// This is an approximation - maps NFD positions to original positions
-	nfd := norm.NFD.String(original)
-	if len(nfd) == len(original) {
-		return nfdOffsets // No change in length, direct mapping
-	}
-
-	// Build per-byte mapping from NFD position to original position
-	nfdToOrig := make([]int, len(nfd))
-	origPos := 0
-	nfdPos := 0
-	for _, r := range original {
-		nfdStr := norm.NFD.String(string(r))
-		for range len(nfdStr) {
-			if nfdPos < len(nfdToOrig) {
-				nfdToOrig[nfdPos] = origPos
-				nfdPos++
-			}
-		}
-		origPos += utf8.RuneLen(r)
-	}
-
-	// Remap the offsets
-	result := make([]int, len(nfdOffsets))
-	for i, off := range nfdOffsets {
-		if off < len(nfdToOrig) {
-			result[i] = nfdToOrig[off]
-		} else if len(nfdToOrig) > 0 {
-			result[i] = nfdToOrig[len(nfdToOrig)-1]
-		}
-	}
-	return result
 }
 
 // --- Character classification and text cleaning helpers ---

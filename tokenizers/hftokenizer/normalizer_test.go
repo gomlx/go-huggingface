@@ -583,10 +583,24 @@ func TestApplyNormalizerWithOffsets_Replace(t *testing.T) {
 	assertOffsetsCoverBytes(t, "replace-regex", text2, norm2, offsets2)
 	// "page NUM end"
 	// "page " (5 bytes: 0..4) -> 0, 1, 2, 3, 4
-	// "NUM" (3 bytes) -> 5, 5, 5
+	// "NUM" (3 bytes) -> 7, 7, 7: the last replaced character, as in HuggingFace tokenizers
 	// " end" (4 bytes: 8..11) -> 8, 9, 10, 11
-	wantOffsets2 := []int{0, 1, 2, 3, 4, 5, 5, 5, 8, 9, 10, 11}
+	wantOffsets2 := []int{0, 1, 2, 3, 4, 7, 7, 7, 8, 9, 10, 11}
 	if !intSliceEqual(offsets2, wantOffsets2) {
 		t.Errorf("offsets2 = %v, want %v", offsets2, wantOffsets2)
+	}
+
+	// Test zero-width regex match at EOF: maps to the preceding rune so offsets stay in bounds.
+	nEOF := &Normalizer{
+		Type:    "Replace",
+		Pattern: &Pattern{Regex: `$`},
+		Content: "_",
+	}
+	text3 := "café" // bytes: c(0), a(1), f(2), é(3..4)
+	norm3, offsets3 := tok.applyNormalizerWithOffsets(text3, nEOF)
+	assertOffsetsCoverBytes(t, "replace-eof", text3, norm3, offsets3)
+	wantOffsets3 := []int{0, 1, 2, 3, 4, 3}
+	if !intSliceEqual(offsets3, wantOffsets3) {
+		t.Errorf("offsets3 = %v, want %v", offsets3, wantOffsets3)
 	}
 }
