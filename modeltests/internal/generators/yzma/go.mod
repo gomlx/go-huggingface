@@ -3,7 +3,7 @@ module github.com/gomlx/go-huggingface/modeltests/internal/generators/yzma
 go 1.27
 
 require (
-	github.com/gomlx/go-huggingface v0.4.54-0.20261225120044-b885b5675710
+	github.com/gomlx/go-huggingface v0.4.54-0.20261226125519-ee516e8600f4
 	github.com/hybridgroup/yzma v1.32.0
 	k8s.io/klog/v2 v2.140.0
 )
@@ -52,8 +52,8 @@ require (
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/gofrs/flock v0.13.0 // indirect
-	github.com/gomlx/compute v0.1.46-0.20261225114712-bbecae4b74a4 // indirect
-	github.com/gomlx/gomlx v0.28.53-0.20261225120021-0cef55d52753 // indirect
+	github.com/gomlx/compute v0.1.46-0.20261226124825-dbe607f8a2ff // indirect
+	github.com/gomlx/gomlx v0.28.53-0.20261226125459-22da0e6293c8 // indirect
 	github.com/google/s2a-go v0.1.9 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.14 // indirect
@@ -67,6 +67,7 @@ require (
 	github.com/mitchellh/go-homedir v1.1.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
+	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.6.0 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
