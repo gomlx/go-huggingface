@@ -469,8 +469,9 @@ func applyReplaceNormalizerWithOffsets(text string, n *Normalizer) (string, []in
 			}
 			result.WriteString(text[cur:mStart])
 		}
-		// Map every byte of the replacement to the last character it replaces, as in HuggingFace tokenizers.
-		_, lastSize := utf8.DecodeLastRuneInString(text[mStart:mEnd])
+		// Map every byte of the replacement to the last character it replaces (or the preceding
+		// character for a zero-width match), as in HuggingFace tokenizers.
+		_, lastSize := utf8.DecodeLastRuneInString(text[:mEnd])
 		for range len(n.Content) {
 			offsets = append(offsets, mEnd-lastSize)
 		}
