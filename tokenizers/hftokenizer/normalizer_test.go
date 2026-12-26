@@ -532,6 +532,8 @@ func TestNormalizationType_StringAndParse(t *testing.T) {
 		{NormalizationSequence, "Sequence"},
 		{NormalizationReplace, "Replace"},
 		{NormalizationPrepend, "Prepend"},
+		{NormalizationPrecompiled, "Precompiled"},
+		{NormalizationStrip, "Strip"},
 	}
 
 	for _, tc := range types {

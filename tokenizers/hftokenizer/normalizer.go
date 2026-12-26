@@ -24,6 +24,8 @@ const (
 	NormalizationSequence
 	NormalizationReplace
 	NormalizationPrepend
+	NormalizationPrecompiled
+	NormalizationStrip
 )
 
 // String returns the HuggingFace normalizer type string.
@@ -49,6 +51,10 @@ func (t NormalizationType) String() string {
 		return "Replace"
 	case NormalizationPrepend:
 		return "Prepend"
+	case NormalizationPrecompiled:
+		return "Precompiled"
+	case NormalizationStrip:
+		return "Strip"
 	default:
 		return "Unknown"
 	}
@@ -77,6 +83,10 @@ func ParseNormalizationType(s string) NormalizationType {
 		return NormalizationReplace
 	case "Prepend":
 		return NormalizationPrepend
+	case "Precompiled":
+		return NormalizationPrecompiled
+	case "Strip":
+		return NormalizationStrip
 	default:
 		return NormalizationUnknown
 	}
@@ -140,6 +150,11 @@ func applyNormalizer(text string, n *Normalizer) string {
 		return applyReplaceNormalizer(text, n)
 	case NormalizationPrepend:
 		return applyPrependNormalizer(text, n)
+	case NormalizationPrecompiled:
+		normalized, _ := applyPrecompiledNormalizerWithOffsets(text, n)
+		return normalized
+	case NormalizationStrip:
+		return applyStripNormalizer(text, n)
 	default:
 		return text
 	}
@@ -166,6 +181,10 @@ func applyNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
 		return applyReplaceNormalizerWithOffsets(text, n)
 	case NormalizationPrepend:
 		return applyPrependNormalizerWithOffsets(text, n)
+	case NormalizationPrecompiled:
+		return applyPrecompiledNormalizerWithOffsets(text, n)
+	case NormalizationStrip:
+		return applyStripNormalizerWithOffsets(text, n)
 	default:
 		// Unknown normalizers leave the text unchanged.
 		return text, identityOffsets(len(text))
@@ -374,6 +393,33 @@ func applyStripAccentsNormalizerWithOffsets(text string) (string, []int) {
 	return result.String(), offsets
 }
 
+// --- Strip Normalizer ---
+
+func stripBounds(text string, n *Normalizer) (int, int) {
+	start, end := 0, len(text)
+	if n.StripLeft {
+		start = end - len(strings.TrimLeftFunc(text, unicode.IsSpace))
+	}
+	if n.StripRight {
+		end = start + len(strings.TrimRightFunc(text[start:], unicode.IsSpace))
+	}
+	return start, end
+}
+
+func applyStripNormalizer(text string, n *Normalizer) string {
+	start, end := stripBounds(text, n)
+	return text[start:end]
+}
+
+func applyStripNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
+	start, end := stripBounds(text, n)
+	offsets := make([]int, end-start)
+	for i := range offsets {
+		offsets[i] = start + i
+	}
+	return text[start:end], offsets
+}
+
 // --- Replace Normalizer ---
 
 func applyReplaceNormalizer(text string, n *Normalizer) string {
@@ -384,7 +430,7 @@ func applyReplaceNormalizer(text string, n *Normalizer) string {
 		return strings.ReplaceAll(text, n.Pattern.String, n.Content)
 	}
 	if n.Pattern.Regex != "" {
-		re, err := regexp.Compile(n.Pattern.Regex)
+		re, err := compileHFRegex(n.Pattern.Regex)
 		if err == nil {
 			return re.ReplaceAllString(text, n.Content)
 		}
@@ -401,7 +447,7 @@ func applyReplaceNormalizerWithOffsets(text string, n *Normalizer) (string, []in
 	if n.Pattern.String != "" {
 		re, err = regexp.Compile(regexp.QuoteMeta(n.Pattern.String))
 	} else if n.Pattern.Regex != "" {
-		re, err = regexp.Compile(n.Pattern.Regex)
+		re, err = compileHFRegex(n.Pattern.Regex)
 	}
 	if re == nil || err != nil {
 		return text, identityOffsets(len(text))
@@ -474,13 +520,25 @@ func applySequenceNormalizerWithOffsets(text string, n *Normalizer) (string, []i
 
 // --- Prepend Normalizer ---
 
-func applyPrependNormalizer(text string, _ *Normalizer) string {
-	// Prepend a string (used by some tokenizers)
-	return text
+// applyPrependNormalizer adds n.Prepend before non-empty text (e.g. the leading "\u2581" of Llama 2).
+func applyPrependNormalizer(text string, n *Normalizer) string {
+	if text == "" {
+		return text
+	}
+	return n.Prepend + text
 }
 
-func applyPrependNormalizerWithOffsets(text string, _ *Normalizer) (string, []int) {
-	return text, identityOffsets(len(text))
+// applyPrependNormalizerWithOffsets maps the prepended bytes to the first character of text, as HuggingFace does.
+func applyPrependNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
+	if text == "" {
+		return text, nil
+	}
+	pLen := len(n.Prepend)
+	offsets := make([]int, pLen+len(text))
+	for i := range len(text) {
+		offsets[pLen+i] = i
+	}
+	return n.Prepend + text, offsets
 }
 
 // --- Character classification and text cleaning helpers ---

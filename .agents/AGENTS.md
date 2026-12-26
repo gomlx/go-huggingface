@@ -355,3 +355,13 @@ When modifying or extending this repo, keep these specific architectural nuances
 ## 9. Git Workflow Rules
 
 - **Never `git commit` or `git push` changes before the user has reviewed them and explicitly asked to commit.** Always leave modified and new files uncommitted in the working tree for user review, except when explicitly asked to commit/push (for example, to review on a PR).
+
+--
+
+## 10. PR reviewing
+
+- When doing a PR review, also check that the PR:
+  - Adhere to conventions (per AGENTS.md)
+  - Secure: it doesn't open any new opportunities for exploitation by bad actors.
+  - It does what it intends.
+  - It doesn't break other things ?

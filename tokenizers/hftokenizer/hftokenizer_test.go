@@ -1701,6 +1701,82 @@ func TestModelTypeInferenceAndValidation(t *testing.T) {
 	})
 }
 
+func TestBPEHeapMatchesBruteForceAndLongInput(t *testing.T) {
+	// BPE tokenizer with no pretokenizer (mirrors Gemma 4 / SentencePiece BPE where the
+	// entire input is merged as one word) and overlapping / tie-breaking merge ranks.
+	rawJSON := []byte(`{
+		"model": {
+			"type": "BPE",
+			"vocab": {
+				"a": 0, "b": 1, "c": 2, "d": 3,
+				"aa": 4, "ab": 5, "ba": 6, "cd": 7,
+				"aab": 8, "aaaa": 9, "abcd": 10, "aabcd": 11
+			},
+			"merges": [
+				"a a",
+				"a b",
+				"c d",
+				"aa b",
+				"aa aa",
+				"ab cd",
+				"aab cd",
+				"b a"
+			]
+		}
+	}`)
+	tok, err := NewFromContent(nil, rawJSON)
+	if err != nil {
+		t.Fatalf("NewFromContent: %v", err)
+	}
+
+	// Brute-force reference matching original left-to-right scan semantics.
+	bruteForce := func(text string) []int {
+		syms := make([]string, len(text))
+		for i := range text {
+			syms[i] = text[i : i+1]
+		}
+		for len(syms) > 1 {
+			bestRank, bestIdx := -1, -1
+			for i := 0; i < len(syms)-1; i++ {
+				if r, ok := tok.mergeRanks[bpePair{left: syms[i], right: syms[i+1]}]; ok {
+					if bestRank == -1 || r < bestRank {
+						bestRank, bestIdx = r, i
+					}
+				}
+			}
+			if bestIdx == -1 {
+				break
+			}
+			syms[bestIdx] = syms[bestIdx] + syms[bestIdx+1]
+			syms = append(syms[:bestIdx+1], syms[bestIdx+2:]...)
+		}
+		ids := make([]int, 0, len(syms))
+		for _, s := range syms {
+			ids = append(ids, tok.tokenizer.Model.Vocab[s])
+		}
+		return ids
+	}
+
+	cases := []string{
+		"aaaaaaaaaaaaaaaaaaaaaaaaa",       // odd run of identical chars (>16, tests tie-breaking)
+		"aabcdcbaaaababcdbaaaabcdcbaab",   // overlapping merges across >16 runes
+		"abcdabcdabcdabcdabcdabcdabcd",    // repeated patterns
+		"baaaaaaaaaaaaaaaaaaabcdcdaababa", // mixed left/right cascades
+	}
+	for _, tc := range cases {
+		got := tok.Encode(tc)
+		want := bruteForce(tc)
+		if len(got) != len(want) {
+			t.Fatalf("input %q: len(got)=%d want=%d\ngot=%v\nwant=%v", tc, len(got), len(want), got, want)
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("input %q[%d]: got=%d want=%d\ngot=%v\nwant=%v", tc, i, got[i], want[i], got, want)
+			}
+		}
+	}
+}
+
 func BenchmarkEncode_LongText(b *testing.B) {
 	tok, err := NewFromContent(nil, testWordPieceTokenizerJSON)
 	if err != nil {
