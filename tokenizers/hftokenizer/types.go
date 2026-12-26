@@ -49,6 +49,7 @@ type Normalizer struct {
 	Pattern            *Pattern     `json:"pattern"`
 	Normalizers        []Normalizer `json:"normalizers"`
 	Content            string       `json:"content"`
+	Prepend            string       `json:"prepend"` // String added by the "Prepend" normalizer.
 }
 
 // Pattern for regex-based operations.
@@ -127,6 +128,10 @@ type Decoder struct {
 	PrependScheme string         `json:"prepend_scheme"`
 	Split         bool           `json:"split"`
 	Cleanup       *bool          `json:"cleanup"`
+	Start         int            `json:"start"` // Maximum number of Content characters the "Strip" decoder removes on the left.
+	Stop          int            `json:"stop"`  // Same as Start, on the right.
+
+	AddPrefixSpace *bool `json:"add_prefix_space"` // Older form of PrependScheme.
 }
 
 // Model represents the tokenizer model (WordPiece, BPE, Unigram, or WordLevel).
@@ -152,10 +157,12 @@ type bpePair struct {
 
 // Tokenizer implements the api.Tokenizer interface for HuggingFace tokenizer.json files.
 type Tokenizer struct {
-	config     *api.Config
-	tokenizer  *TokenizerJSON
-	idToToken  map[int]string
-	mergeRanks map[bpePair]int // For BPE: maps (token1, token2) to merge priority
+	config            *api.Config
+	tokenizer         *TokenizerJSON
+	idToToken         map[int]string
+	mergeRanks        map[bpePair]int // For BPE: maps (token1, token2) to merge priority
+	byteFallbackVocab [256]int        // For BPE byte_fallback: byte -> vocab ID, or -1 if absent.
+	hasByteFallback   bool            // True if BPE byte_fallback is enabled and at least one <0xXX> token exists.
 
 	unigramMaxPiece int     // Longest Unigram piece in bytes.
 	unigramUnkScore float64 // Score of an unknown character: lowest piece score minus 10, as in HuggingFace.

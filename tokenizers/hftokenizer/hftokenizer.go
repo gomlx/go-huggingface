@@ -8,6 +8,7 @@ package hftokenizer
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -232,12 +233,22 @@ func NewFromStruct(config *api.Config, tj *TokenizerJSON) (*Tokenizer, error) {
 		return len(t.addedTokensSorted[i].content) > len(t.addedTokensSorted[j].content)
 	})
 
-	// Build merge ranks for BPE
+	// Build merge ranks and byte fallback table for BPE
 	if tj.Model.Type == "BPE" {
 		t.mergeRanks = make(map[bpePair]int, len(tj.Model.Merges))
 		for i, merge := range tj.Model.Merges {
 			if left, right, ok := strings.Cut(merge, " "); ok {
 				t.mergeRanks[bpePair{left: left, right: right}] = i
+			}
+		}
+		if tj.Model.ByteFallback {
+			for b := range 256 {
+				if id, ok := tj.Model.Vocab[fmt.Sprintf("<0x%02X>", b)]; ok {
+					t.byteFallbackVocab[b] = id
+					t.hasByteFallback = true
+				} else {
+					t.byteFallbackVocab[b] = -1
+				}
 			}
 		}
 	}

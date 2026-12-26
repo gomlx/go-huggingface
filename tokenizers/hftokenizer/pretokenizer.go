@@ -10,7 +10,15 @@ import (
 // preTokenizeWithOffsets splits text into words with their byte offsets.
 func (t *Tokenizer) preTokenizeWithOffsets(text string, normOffsets []int) []wordWithOffset {
 	if t.tokenizer.PreTokenizer == nil {
-		// Default: split on whitespace
+		switch t.tokenizer.Model.Type {
+		case "BPE", "Unigram":
+			// Without a pre-tokenizer the model gets the whole text, including its whitespace.
+			if text == "" {
+				return nil
+			}
+			return []wordWithOffset{makeWord(text, normOffsets, 0, len(text))}
+		}
+		// Models of whole words: split on whitespace
 		return fieldsWithOffsets(text, normOffsets)
 	}
 	return t.applyPreTokenizerWithOffsets(text, normOffsets, t.tokenizer.PreTokenizer)

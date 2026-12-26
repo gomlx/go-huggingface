@@ -484,13 +484,25 @@ func applySequenceNormalizerWithOffsets(text string, n *Normalizer) (string, []i
 
 // --- Prepend Normalizer ---
 
-func applyPrependNormalizer(text string, _ *Normalizer) string {
-	// Prepend a string (used by some tokenizers)
-	return text
+// applyPrependNormalizer adds n.Prepend before non-empty text (e.g. the leading "\u2581" of Llama 2).
+func applyPrependNormalizer(text string, n *Normalizer) string {
+	if text == "" {
+		return text
+	}
+	return n.Prepend + text
 }
 
-func applyPrependNormalizerWithOffsets(text string, _ *Normalizer) (string, []int) {
-	return text, identityOffsets(len(text))
+// applyPrependNormalizerWithOffsets maps the prepended bytes to the first character of text, as HuggingFace does.
+func applyPrependNormalizerWithOffsets(text string, n *Normalizer) (string, []int) {
+	if text == "" {
+		return text, nil
+	}
+	pLen := len(n.Prepend)
+	offsets := make([]int, pLen+len(text))
+	for i := range len(text) {
+		offsets[pLen+i] = i
+	}
+	return n.Prepend + text, offsets
 }
 
 // --- Offset mapping utilities ---

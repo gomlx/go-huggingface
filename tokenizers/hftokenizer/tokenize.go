@@ -123,6 +123,17 @@ func (t *Tokenizer) wordPieceTokenizeWithSpans(word wordWithOffset) ([]int, []ap
 	return ids, offsets
 }
 
+// bpeSymbol is a node of the doubly linked list of symbols that BPE merges.
+type bpeSymbol struct {
+	text               string
+	startByte, endByte int   // Position within word.text.
+	prev, next         int32 // Indices of the neighbors, or -1.
+	ver                int32 // Incremented on each merge to invalidate stale heap entries.
+	id                 int   // Token ID when fixed is true, or -1 if unknown with no unk token.
+	dead               bool
+	fixed              bool // True for unknown characters and byte-fallback tokens, which never merge.
+}
+
 // bpeMergeCandidate is a min-heap entry for O(N log N) BPE merging.
 // Ties on rank break by left index ascending so merge order is identical to left-to-right scanning.
 type bpeMergeCandidate struct {
@@ -186,49 +197,26 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 		return nil, nil
 	}
 
-	// Convert word to list of symbols with their byte positions within word.text.
-	type symbolWithPos struct {
-		text      string
-		startByte int
-		endByte   int
-		prev      int32
-		next      int32
-		ver       int32
-		dead      bool
-	}
-
-	symbols := make([]symbolWithPos, 0, len(text))
-	for bytePos := 0; bytePos < len(text); {
-		_, size := utf8.DecodeRuneInString(text[bytePos:])
-		idx := int32(len(symbols))
-		symbols = append(symbols, symbolWithPos{
-			text:      text[bytePos : bytePos+size],
-			startByte: bytePos,
-			endByte:   bytePos + size,
-			prev:      idx - 1,
-			next:      idx + 1,
-		})
-		bytePos += size
-	}
+	symbols := t.bpeSymbols(text)
 	n := len(symbols)
 	if n == 0 {
 		return nil, nil
 	}
-	symbols[n-1].next = -1
 
-	// Add end-of-word suffix if configured
-	hasEndSuffix := t.tokenizer.Model.EndOfWordSuffix != ""
-	if hasEndSuffix {
-		symbols[n-1].text += t.tokenizer.Model.EndOfWordSuffix
-	}
-
-	// If word is a single symbol that exists in vocab, return it
+	// If word is a single symbol, return immediately when possible.
 	if n == 1 {
+		if symbols[0].fixed {
+			if symbols[0].id >= 0 {
+				return []int{symbols[0].id}, []api.TokenSpan{{Start: word.start, End: word.end}}
+			}
+			return nil, nil
+		}
 		if id, ok := t.tokenizer.Model.Vocab[symbols[0].text]; ok {
 			return []int{id}, []api.TokenSpan{{Start: word.start, End: word.end}}
 		}
 	}
 
+	hasEndSuffix := t.tokenizer.Model.EndOfWordSuffix != ""
 	mergeText := func(u, v int32) string {
 		if !hasEndSuffix || symbols[v].next != -1 {
 			return text[symbols[u].startByte:symbols[v].endByte]
@@ -242,6 +230,9 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 			bestRank := -1
 			bestIdx := -1
 			for i := 0; i < len(symbols)-1; i++ {
+				if symbols[i].fixed || symbols[i+1].fixed {
+					continue
+				}
 				if rank, ok := t.mergeRanks[bpePair{left: symbols[i].text, right: symbols[i+1].text}]; ok {
 					if bestRank == -1 || rank < bestRank {
 						bestRank = rank
@@ -266,13 +257,17 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 		ids := make([]int, 0, len(symbols))
 		offsets := make([]api.TokenSpan, 0, len(symbols))
 		for _, sym := range symbols {
-			if id, ok := t.tokenizer.Model.Vocab[sym.text]; ok {
-				ids = append(ids, id)
-			} else if t.unkID >= 0 {
-				ids = append(ids, t.unkID)
-			} else {
+			id := sym.id
+			if !sym.fixed {
+				var ok bool
+				if id, ok = t.tokenizer.Model.Vocab[sym.text]; !ok {
+					id = t.unkID
+				}
+			}
+			if id < 0 {
 				continue
 			}
+			ids = append(ids, id)
 			offsets = append(offsets, word.spanForSubword(sym.startByte, sym.endByte))
 		}
 		return ids, offsets
@@ -282,6 +277,9 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 	// as left-to-right scanning, zero string allocations for merged subwords).
 	heapBuf := make([]bpeMergeCandidate, 0, n)
 	for i := 0; i < n-1; i++ {
+		if symbols[i].fixed || symbols[i+1].fixed {
+			continue
+		}
 		if rank, ok := t.mergeRanks[bpePair{left: symbols[i].text, right: symbols[i+1].text}]; ok {
 			heapBuf = bpeHeapPush(heapBuf, bpeMergeCandidate{
 				rank:  rank,
@@ -313,7 +311,7 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 		}
 
 		// Enqueue newly formed neighbor pairs.
-		if p := symbols[u].prev; p >= 0 {
+		if p := symbols[u].prev; p >= 0 && !symbols[p].fixed {
 			if rank, ok := t.mergeRanks[bpePair{left: symbols[p].text, right: symbols[u].text}]; ok {
 				heapBuf = bpeHeapPush(heapBuf, bpeMergeCandidate{
 					rank:     rank,
@@ -324,7 +322,7 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 				})
 			}
 		}
-		if nxt >= 0 {
+		if nxt >= 0 && !symbols[nxt].fixed {
 			if rank, ok := t.mergeRanks[bpePair{left: symbols[u].text, right: symbols[nxt].text}]; ok {
 				heapBuf = bpeHeapPush(heapBuf, bpeMergeCandidate{
 					rank:     rank,
@@ -342,17 +340,74 @@ func (t *Tokenizer) bpeTokenizeWithSpans(word wordWithOffset) ([]int, []api.Toke
 	offsets := make([]api.TokenSpan, 0, n/2+1)
 	for cur := int32(0); cur >= 0; cur = symbols[cur].next {
 		sym := &symbols[cur]
-		if id, ok := t.tokenizer.Model.Vocab[sym.text]; ok {
-			ids = append(ids, id)
-		} else if t.unkID >= 0 {
-			ids = append(ids, t.unkID)
-		} else {
+		id := sym.id
+		if !sym.fixed {
+			var ok bool
+			if id, ok = t.tokenizer.Model.Vocab[sym.text]; !ok {
+				id = t.unkID
+			}
+		}
+		if id < 0 {
 			continue
 		}
+		ids = append(ids, id)
 		offsets = append(offsets, word.spanForSubword(sym.startByte, sym.endByte))
 	}
 
 	return ids, offsets
+}
+
+// bpeSymbols splits text into the initial symbols for BPE: one per character. With byte_fallback, a character that
+// isn't in the vocabulary becomes one "<0xXX>" token per byte. With fuse_unk, consecutive unknown characters are one symbol.
+func (t *Tokenizer) bpeSymbols(text string) []bpeSymbol {
+	model := &t.tokenizer.Model
+	symbols := make([]bpeSymbol, 0, len(text))
+	add := func(symText string, start, end, id int, fixed bool) {
+		idx := int32(len(symbols))
+		symbols = append(symbols, bpeSymbol{
+			text: symText, startByte: start, endByte: end, prev: idx - 1, next: idx + 1, id: id, fixed: fixed,
+		})
+	}
+	for start := 0; start < len(text); {
+		_, size := utf8.DecodeRuneInString(text[start:])
+		end := start + size
+		char := text[start:end]
+		if end == len(text) && model.EndOfWordSuffix != "" {
+			char += model.EndOfWordSuffix
+		}
+		if _, ok := model.Vocab[char]; ok || (!model.ByteFallback && !model.FuseUnk) {
+			add(char, start, end, -1, false)
+		} else if t.hasByteFallback {
+			var byteIDs [utf8.UTFMax]int
+			allFound := true
+			for i := range size {
+				id := t.byteFallbackVocab[text[start+i]]
+				if id < 0 {
+					allFound = false
+					break
+				}
+				byteIDs[i] = id
+			}
+			if allFound {
+				for i := range size {
+					add(char, start, end, byteIDs[i], true)
+				}
+			} else if last := len(symbols) - 1; model.FuseUnk && t.unkID >= 0 && last >= 0 && symbols[last].fixed && symbols[last].id == t.unkID {
+				symbols[last].endByte = end
+			} else {
+				add(char, start, end, t.unkID, true)
+			}
+		} else if last := len(symbols) - 1; model.FuseUnk && t.unkID >= 0 && last >= 0 && symbols[last].fixed && symbols[last].id == t.unkID {
+			symbols[last].endByte = end
+		} else {
+			add(char, start, end, t.unkID, true)
+		}
+		start = end
+	}
+	if len(symbols) > 0 {
+		symbols[len(symbols)-1].next = -1
+	}
+	return symbols
 }
 
 // unigramTokenizeWithSpans picks the pieces with the highest total score (Viterbi), as HuggingFace's Unigram model does.
