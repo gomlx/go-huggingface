@@ -75,6 +75,8 @@ func (t *Tokenizer) applyDecoder(tokens []string) string {
 			result = t.applyDecoderStep(result, dec)
 		}
 		return strings.Join(result, "")
+	case "Replace", "Strip", "Fuse", "ByteFallback":
+		return strings.Join(t.applyDecoderStep(tokens, t.tokenizer.Decoder), "")
 	default:
 		return t.defaultDecode(tokens)
 	}
@@ -83,6 +85,9 @@ func (t *Tokenizer) applyDecoder(tokens []string) string {
 func (t *Tokenizer) applyDecoderStep(tokens []string, d *Decoder) []string {
 	switch d.Type {
 	case "Replace":
+		if d.compiled == nil {
+			return tokens
+		}
 		// Replace pattern in tokens
 		var result []string
 		for _, tok := range tokens {

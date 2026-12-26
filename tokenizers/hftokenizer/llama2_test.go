@@ -144,3 +144,103 @@ func TestMetaspaceDecode_LeadingSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestBPE_ByteFallbackAndFuseUnk_ShortAndHeapPaths(t *testing.T) {
+	// Exercise both the small-word fast path (<=16 symbols) and the O(N log N) heap path (>16 symbols),
+	// as well as single-byte fallback (n==1) and missing unk_token (unkID < 0).
+	t.Run("long word with byte_fallback", func(t *testing.T) {
+		tok := llama2TestTokenizer(t, true, true)
+		text := "def foo(int):\n    foo\t é  def foo(int):\n    foo\t é"
+		ids := tok.Encode(text)
+		if got := tok.Decode(ids); got != text {
+			t.Errorf("round-trip mismatch:\n got %q\nwant %q", got, text)
+		}
+	})
+
+	t.Run("long word with fuse_unk", func(t *testing.T) {
+		const text = "def foo(int): éèê foo(int): éè foo"
+		for _, tc := range []struct {
+			fuseUnk bool
+			wantUnk int
+		}{
+			{true, 2},  // two fused <unk> runs ("éèê" and "éè")
+			{false, 5}, // five separate <unk> tokens
+		} {
+			tok := llama2TestTokenizer(t, false, tc.fuseUnk)
+			ids := tok.Encode(text)
+			unkCount := 0
+			for _, id := range ids {
+				if id == 0 {
+					unkCount++
+				}
+			}
+			if unkCount != tc.wantUnk {
+				t.Errorf("fuse_unk=%t: got %d <unk> tokens in %v, want %d", tc.fuseUnk, unkCount, ids, tc.wantUnk)
+			}
+		}
+	})
+
+	t.Run("unknown char without unk_token does not merge across gap", func(t *testing.T) {
+		tok, err := NewFromContent(nil, []byte(`{
+			"pre_tokenizer": null,
+			"model": {
+				"type": "BPE",
+				"fuse_unk": true,
+				"vocab": {"a": 0, "b": 1, "ab": 2},
+				"merges": ["a b"]
+			}
+		}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Short path (<=16 symbols) and heap path (>16 symbols):
+		// '?' is unknown with unkID < 0; 'a' and 'b' across '?' must stay [0, 1], not merge to [2].
+		if got := tok.Encode("a?b"); !slices.Equal(got, []int{0, 1}) {
+			t.Errorf("short path Encode(\"a?b\") = %v, want [0 1]", got)
+		}
+		longInput := strings.Repeat("a?b?", 6) // 24 runes (>16, heap path)
+		wantLong := slices.Repeat([]int{0, 1}, 6)
+		if got := tok.Encode(longInput); !slices.Equal(got, wantLong) {
+			t.Errorf("heap path Encode(%q) = %v, want %v", longInput, got, wantLong)
+		}
+		// Single unknown symbol with unkID < 0 returns empty.
+		if got := tok.Encode("?"); len(got) != 0 {
+			t.Errorf("Encode(\"?\") = %v, want empty", got)
+		}
+	})
+
+	t.Run("single byte fallback symbol", func(t *testing.T) {
+		tok, err := NewFromContent(nil, []byte(`{
+			"pre_tokenizer": null,
+			"model": {
+				"type": "BPE",
+				"byte_fallback": true,
+				"vocab": {"<0x0A>": 10}
+			}
+		}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tok.Encode("\n"); !slices.Equal(got, []int{10}) {
+			t.Errorf("Encode(\"\\n\") = %v, want [10]", got)
+		}
+	})
+}
+
+func TestStripAndStandaloneDecoders(t *testing.T) {
+	// Strip decoder with both start and stop, including counts exceeding token length,
+	// used as a standalone top-level decoder.
+	tok, err := NewFromContent(nil, []byte(`{
+		"decoder": {"type": "Strip", "content": " ", "start": 2, "stop": 1},
+		"model": {
+			"type": "BPE",
+			"vocab": {"   hi  ": 0, " ": 1}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tok.Decode([]int{0, 1}); got != " hi " {
+		t.Errorf("Strip standalone Decode([0, 1]) = %q, want %q", got, " hi ")
+	}
+}

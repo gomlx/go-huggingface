@@ -497,7 +497,12 @@ func applyPrependNormalizerWithOffsets(text string, n *Normalizer) (string, []in
 	if text == "" {
 		return text, nil
 	}
-	return n.Prepend + text, append(make([]int, len(n.Prepend)), identityOffsets(len(text))...)
+	pLen := len(n.Prepend)
+	offsets := make([]int, pLen+len(text))
+	for i := range len(text) {
+		offsets[pLen+i] = i
+	}
+	return n.Prepend + text, offsets
 }
 
 // --- Offset mapping utilities ---
