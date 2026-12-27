@@ -43,8 +43,9 @@ var (
 	flagDataset       = flag.String("dataset", datasetDolly, "Dataset to read prompts from: \"dolly\" (databricks-dolly-15k) or \"swebench\" (princeton-nlp/SWE-bench_Verified).")
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
 	flagDraft         = flag.String("draft", "#auto", "Speculative decoding draft model (DFlash / DFlash2 / loop_draft): \"#auto\" (default) auto-loads a companion dflash*.gguf in -model's repo when present or enables loop_draft on looped models (e.g. Dory2.0), \"loop_draft\" forces self-speculative loop drafting, a \".gguf\" filename loads it from -model's repo, a HuggingFace repo spec loads an external draft repo, and \"\"/\"none\"/\"off\" disables drafting.")
-	flagDraftBlock    = flag.Int("draft_block", 0, "Draft block size (1 anchor + block-1 speculated tokens; e.g. 4 = 3 draft tokens for loop_draft, 5 = 4 draft tokens for DFlash2). 0 defaults to the teacher-forced baseline's draft_block (for -model), 5 for Ollama llamacpp (8 for mlx) when a DRAFT layer is present, or the draft model's configured block_size (4 for loop_draft). Set to 1 (or -draft=none) to disable drafting.")
-	flagDraftLoops    = flag.Int("draft_loops", 1, "Recurrent loop count for self-speculative loop_draft drafting on looped models such as Dory2.0 (default 1).")
+	flagDraftBlock      = flag.Int("draft_block", 0, "Draft block size (1 anchor + block-1 speculated tokens; e.g. 4 = 3 draft tokens for loop_draft, 5 = 4 draft tokens for DFlash2). 0 defaults to the teacher-forced baseline's draft_block (for -model), 5 for Ollama llamacpp (8 for mlx) when a DRAFT layer is present, or the draft model's configured block_size (4 for loop_draft, 8 when -draft_confidence > 0). Set to 1 (or -draft=none) to disable drafting.")
+	flagDraftLoops      = flag.Int("draft_loops", 1, "Recurrent loop count for self-speculative loop_draft drafting on looped models such as Dory2.0 (default 1).")
+	flagDraftConfidence = flag.Float64("draft_confidence", 0, "Optional cumulative softmax confidence threshold in (0, 1] for dynamic loop_draft length (0 uses fixed -draft_block; when > 0 and -draft_block == 0, defaults max block size to 8).")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
 	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
 	flagOllamaRaw     = flag.Bool("ollama_raw", false, "Send pre-formatted raw prompts (raw: true) to Ollama bypassing its Modelfile template/renderer, matching GoMLX's chat template and -system_prompt.")
@@ -334,15 +335,26 @@ func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock i
 		// Preserve target-only loop seam weights (only used on loop > 0) when donating shared Store weights.
 		store.WithKeepUnusedOnDonate(true)
 		modelDefaultBlock := 4 // NVIDIA's recommended num_speculative_tokens=3 (1 anchor + 3 draft tokens)
+		if *flagDraftConfidence > 0 {
+			modelDefaultBlock = 8 // dynamic confidence-gated upper bound (up to 7 drafted tokens)
+		}
 		effectiveBlock := resolveDraftBlockSize(*flagDraftBlock, teacherDraftBlock, modelDefaultBlock)
 		if effectiveBlock < 2 {
 			effectiveBlock = modelDefaultBlock
 		}
-		drafter = hfModel.NewLoopDrafter(store, draftLoops, effectiveBlock).
+		ld := hfModel.NewLoopDrafter(store, draftLoops, effectiveBlock).
 			WithDonateStore(*flagDonateStore)
-		draftName = fmt.Sprintf("loop_draft(loops=%d)", draftLoops)
-		fmt.Printf("- Draft description: self-speculative loop_draft (draft_loops=%d -> target_loops=%d, block=%d, 0 extra weights)\n",
-			draftLoops, hfModel.NumRecurrentLoops(), effectiveBlock)
+		if *flagDraftConfidence > 0 {
+			ld.WithConfidenceThreshold(float32(*flagDraftConfidence))
+			draftName = fmt.Sprintf("loop_draft(loops=%d,conf=%.2f)", draftLoops, *flagDraftConfidence)
+			fmt.Printf("- Draft description: self-speculative loop_draft (draft_loops=%d -> target_loops=%d, max_block=%d, conf=%.2f, 0 extra weights)\n",
+				draftLoops, hfModel.NumRecurrentLoops(), effectiveBlock, *flagDraftConfidence)
+		} else {
+			draftName = fmt.Sprintf("loop_draft(loops=%d)", draftLoops)
+			fmt.Printf("- Draft description: self-speculative loop_draft (draft_loops=%d -> target_loops=%d, block=%d, 0 extra weights)\n",
+				draftLoops, hfModel.NumRecurrentLoops(), effectiveBlock)
+		}
+		drafter = ld
 	} else if !draftDisabled && (!draftAuto || len(hfModel.DraftGGUFFiles()) > 0) {
 		fmt.Printf("- Loading DFlash draft model (%q)... ", draftSpec)
 		start = time.Now()

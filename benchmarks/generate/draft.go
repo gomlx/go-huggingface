@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/gomlx/compute/dtypes"
@@ -538,9 +537,16 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 				return genResult{}, fmt.Errorf("draft Propose failed at pos %d: %w", anchorPos, err)
 			}
 
-			// 2. Prepare verify inputs (skip buffer donation for wrapping sliding-window layers;
-			// linear-attention layers use history-buffered in-graph rollback and always donate).
-			blockTensor := tensors.FromFlatDataAndDimensions(slices.Clone(candidateBlock), 1, blockSize)
+			// 2. Prepare verify inputs (pad dynamic-length candidateBlock to fixed blockSize;
+			// skip buffer donation for wrapping sliding-window layers; linear-attention layers use
+			// history-buffered in-graph rollback and always donate).
+			actualBlock := len(candidateBlock)
+			if actualBlock < 2 || actualBlock > blockSize {
+				return genResult{}, fmt.Errorf("draft Propose returned block length %d, expected [2, %d]", actualBlock, blockSize)
+			}
+			verifyTokens := make([]int32, blockSize)
+			copy(verifyTokens, candidateBlock)
+			blockTensor := tensors.FromFlatDataAndDimensions(verifyTokens, 1, blockSize)
 			posTensor := tensors.FromValue(int32(anchorPos))
 			var commitIdxTensor *tensors.Tensor
 			verifyInputs := make([]any, cacheInputOffset+len(kvSerialized))
@@ -638,6 +644,7 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			}
 
 			// 4. Verify proposed draft block against teacher sequence (if teacher-forced) or target predictions.
+			activePreds := predIDs[:actualBlock]
 			var verifyRes draft.VerifyResult
 			if ref != nil {
 				stepStartIdx := len(allGenIDs)
@@ -645,13 +652,13 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 				if stepStartIdx < len(refTokens32) {
 					teacherNext = refTokens32[stepStartIdx:]
 				}
-				verifyRes = draft.VerifyTeacherForcedPreds(candidateBlock, predIDs, teacherNext)
+				verifyRes = draft.VerifyTeacherForcedPreds(candidateBlock, activePreds, teacherNext)
 			} else {
-				verifyRes = draft.VerifyGreedyPreds(candidateBlock, predIDs)
+				verifyRes = draft.VerifyGreedyPreds(candidateBlock, activePreds)
 			}
 
 			draftSteps++
-			draftProposed += blockSize - 1
+			draftProposed += actualBlock - 1
 			draftAccepted += verifyRes.NumDraftAccepted
 			for i := 0; i < verifyRes.NumDraftAccepted && i < len(draftPosAccepted); i++ {
 				draftPosAccepted[i]++
