@@ -13,6 +13,7 @@ import (
 	"github.com/gomlx/gomlx/ml/layers/attention"
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
+	mltransformer "github.com/gomlx/gomlx/ml/zoo/transformer"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/draft"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/sample"
 )
@@ -60,10 +61,16 @@ func (r *generatorRunner) newDraftPromptExec(useDynamic bool) (*model.Exec, erro
 			capturedHidden = Slice(capturedHidden, AxisRange(), AxisRange(seqLen-r.draftSlidingWindow, seqLen), AxisRange())
 		}
 		nextToken := sample.SampleWithStrategy(scope, lastLogits, sample.StrategyGreedy, 0, 0, 0)
-		res := make([]*Node, 2+len(serializedUpdatedCache))
+		if capturedHidden != nil {
+			res := make([]*Node, 2+len(serializedUpdatedCache))
+			res[0] = nextToken
+			res[1] = capturedHidden
+			copy(res[2:], serializedUpdatedCache)
+			return res
+		}
+		res := make([]*Node, 1+len(serializedUpdatedCache))
 		res[0] = nextToken
-		res[1] = capturedHidden
-		copy(res[2:], serializedUpdatedCache)
+		copy(res[1:], serializedUpdatedCache)
 		return res
 	})
 	if err != nil {
@@ -103,12 +110,21 @@ func (r *generatorRunner) getDraftVerifyExec() (*model.Exec, error) {
 	if r.draftVerifyExec != nil {
 		return r.draftVerifyExec, nil
 	}
+	hasLinear := r.kvCacheConfig.HasLinearLayers()
 	exec, err := model.NewExec(r.backend, r.store, func(scope *model.Scope, inputs []*Node) []*Node {
 		blockTokens := inputs[0]  // [1, blockSize]
 		positionNode := inputs[1] // scalar Int32
-		cache := r.kvCacheConfig.DeserializeNodes(inputs[2:])
-		logits, capturedHidden, updatedCache := r.hfModel.ForwardWithHiddenStates(
-			scope, blockTokens, positionNode, nil, nil, cache, r.draftTargetLayers, false,
+		var commitIdxNode *Node
+		var cacheInputs []*Node
+		if hasLinear {
+			commitIdxNode = inputs[2] // scalar Int32 in [0, blockSize-1]
+			cacheInputs = inputs[3:]
+		} else {
+			cacheInputs = inputs[2:]
+		}
+		cache := r.kvCacheConfig.DeserializeNodes(cacheInputs)
+		logits, capturedHidden, updatedCache := r.hfModel.ForwardSpeculative(
+			scope, blockTokens, positionNode, nil, nil, cache, commitIdxNode, r.draftTargetLayers, false,
 		)
 		// Compute greedy ArgMax on-device so only [1, blockSize] Int32 (64 bytes for block=16)
 		// is transferred back to host instead of [1, blockSize, vocabSize] Float32 (~13 MB).
@@ -117,10 +133,16 @@ func (r *generatorRunner) getDraftVerifyExec() (*model.Exec, error) {
 		if err != nil {
 			panic(err)
 		}
-		res := make([]*Node, 2+len(serializedUpdatedCache))
+		if capturedHidden != nil {
+			res := make([]*Node, 2+len(serializedUpdatedCache))
+			res[0] = predTokens
+			res[1] = capturedHidden
+			copy(res[2:], serializedUpdatedCache)
+			return res
+		}
+		res := make([]*Node, 1+len(serializedUpdatedCache))
 		res[0] = predTokens
-		res[1] = capturedHidden
-		copy(res[2:], serializedUpdatedCache)
+		copy(res[1:], serializedUpdatedCache)
 		return res
 	})
 	if err != nil {
@@ -155,6 +177,13 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 	}
 
 	r.drafter.Reset()
+	tokenDrafter, isTokenDrafter := r.drafter.(draft.TokenDrafter)
+	loopDrafter, isLoopDrafter := r.drafter.(*mltransformer.LoopDrafter)
+	hasLinear := r.kvCacheConfig.HasLinearLayers()
+	hasHidden := len(r.draftTargetLayers) > 0
+	if isLoopDrafter {
+		loopDrafter.WithInitSeqLen(initSeqLen)
+	}
 
 	var kvCacheTensors kvcache.KVCacheTensors
 	var pendingHidden *tensors.Tensor
@@ -269,6 +298,40 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 		compileCount++
 	}
 
+	if isLoopDrafter {
+		prefillKey := fmt.Sprintf("loop_draft_prefill:%v:%d", r.backend.Capabilities().HasDynamicShapes(), initSeqLen)
+		if !r.backend.Capabilities().HasDynamicShapes() {
+			prefillKey = fmt.Sprintf("loop_draft_prefill:%d:%d", promptLen, initSeqLen)
+		}
+		if !r.compiledShapes[prefillKey] {
+			cStart := time.Now()
+			if err := loopDrafter.CompilePrefill(r.backend, promptLen, initSeqLen); err != nil {
+				promptTensor.FinalizeAll()
+				if seqLenTensor != nil {
+					seqLenTensor.FinalizeAll()
+				}
+				return genResult{}, fmt.Errorf("loop_draft prefill compile failed: %w", err)
+			}
+			r.compiledShapes[prefillKey] = true
+			compileTime += time.Since(cStart)
+			compileCount++
+		}
+		stepKey := fmt.Sprintf("loop_draft_step:%d", initSeqLen)
+		if !r.compiledShapes[stepKey] {
+			cStart := time.Now()
+			if err := loopDrafter.CompileStep(r.backend, initSeqLen); err != nil {
+				promptTensor.FinalizeAll()
+				if seqLenTensor != nil {
+					seqLenTensor.FinalizeAll()
+				}
+				return genResult{}, fmt.Errorf("loop_draft step compile failed: %w", err)
+			}
+			r.compiledShapes[stepKey] = true
+			compileTime += time.Since(cStart)
+			compileCount++
+		}
+	}
+
 	var promptInputs []any
 	if useDynamicPrompt {
 		promptInputs = make([]any, 1+len(kvSerialized))
@@ -303,13 +366,23 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 	}
 
 	firstToken := outputs[0]
-	pendingHidden = outputs[1]
-	kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[2:])
+	if hasHidden {
+		pendingHidden = outputs[1]
+		kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[2:])
+	} else {
+		kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[1:])
+	}
 
 	predicted, err := extractSingleToken(firstToken)
 	firstToken.FinalizeAll()
 	if err != nil {
 		return genResult{}, err
+	}
+
+	if isTokenDrafter {
+		if err := tokenDrafter.Prefill(r.backend, promptInt32[:promptLen]); err != nil {
+			return genResult{}, fmt.Errorf("draft prefill failed: %w", err)
+		}
 	}
 
 	// If prompt was right-padded to bucketLen > promptLen and exceeds the draft sliding window,
@@ -411,6 +484,7 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 	draftPosAccepted := make([]int, blockSize-1)
 
 	anchorPos := promptLen
+	prevCommitIdx := int32(0)
 	if ref != nil || !stoppedOnEOS {
 		for len(allGenIDs) < totalSteps {
 			// Ensure target KV cache has capacity for [anchorPos, anchorPos+blockSize).
@@ -431,11 +505,18 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			}
 
 			// Pre-compile verifyExec outside timed decode window.
-			verifyShapes := make([]shapes.Shape, 2+len(kvSerialized))
+			cacheInputOffset := 2
+			if hasLinear {
+				cacheInputOffset = 3
+			}
+			verifyShapes := make([]shapes.Shape, cacheInputOffset+len(kvSerialized))
 			verifyShapes[0] = shapes.Make(dtypes.Int32, 1, blockSize)
 			verifyShapes[1] = shapes.Make(dtypes.Int32)
+			if hasLinear {
+				verifyShapes[2] = shapes.Make(dtypes.Int32)
+			}
 			for i, ct := range kvSerialized {
-				verifyShapes[2+i] = ct.Shape()
+				verifyShapes[cacheInputOffset+i] = ct.Shape()
 			}
 			if compiled, dur, err := r.ensureCompiled(verifyExec, "draft_verify", false, verifyShapes); err != nil {
 				return genResult{}, fmt.Errorf("draft verify compile failed: %w", err)
@@ -447,22 +528,28 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			stepStart := time.Now()
 			stepCPUStart := support.CPUTime()
 
-			// 1. Propose candidate block [anchorToken, d_1, ..., d_{B-1}] using DFlash2 drafter.
+			// 1. Propose candidate block [anchorToken, d_1, ..., d_{B-1}] using drafter.
 			candidateBlock, _, err := r.drafter.Propose(r.backend, anchorToken, anchorPos, pendingHidden)
 			if pendingHidden != nil {
 				pendingHidden.FinalizeAll()
 				pendingHidden = nil
 			}
 			if err != nil {
-				return genResult{}, fmt.Errorf("dflash Propose failed at pos %d: %w", anchorPos, err)
+				return genResult{}, fmt.Errorf("draft Propose failed at pos %d: %w", anchorPos, err)
 			}
 
-			// 2. Prepare verify inputs (skip buffer donation for wrapping sliding-window layers).
+			// 2. Prepare verify inputs (skip buffer donation for wrapping sliding-window layers;
+			// linear-attention layers use history-buffered in-graph rollback and always donate).
 			blockTensor := tensors.FromFlatDataAndDimensions(slices.Clone(candidateBlock), 1, blockSize)
 			posTensor := tensors.FromValue(int32(anchorPos))
-			verifyInputs := make([]any, 2+len(kvSerialized))
+			var commitIdxTensor *tensors.Tensor
+			verifyInputs := make([]any, cacheInputOffset+len(kvSerialized))
 			verifyInputs[0] = blockTensor
 			verifyInputs[1] = posTensor
+			if hasLinear {
+				commitIdxTensor = tensors.FromValue(prevCommitIdx)
+				verifyInputs[2] = commitIdxTensor
+			}
 
 			var wrappedBackups kvcache.KVCacheTensors
 			slidingWindow := r.hfModel.Config.SlidingWindow
@@ -472,35 +559,45 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 				vKey := scopePath + kvcache.ValueSuffix
 				kT := kvSerialized[2*i]
 				vT := kvSerialized[2*i+1]
-				cacheSeqLen := kT.Shape().Dimensions[seqAxis]
-				// Only backup wrapping sliding-window slots if the cache lacks blockSize slots
-				// of headroom beyond SlidingWindow (when cacheSeqLen - sinkPos >= slidingWindow + blockSize,
-				// rejected draft slots only overwrite expired tokens strictly outside the window).
-				needsWrapBackup := anchorPos+blockSize > cacheSeqLen &&
-					(slidingWindow <= 0 || cacheSeqLen-sinkPos < slidingWindow+blockSize)
+				isLinear := r.kvCacheConfig.GetLayerType(scopePath) == attention.LinearLayer
+				needsWrapBackup := false
+				if !isLinear {
+					cacheSeqLen := kT.Shape().Dimensions[seqAxis]
+					// Only backup wrapping sliding-window slots if the cache lacks blockSize slots
+					// of headroom beyond SlidingWindow (when cacheSeqLen - sinkPos >= slidingWindow + blockSize,
+					// rejected draft slots only overwrite expired tokens strictly outside the window).
+					needsWrapBackup = anchorPos+blockSize > cacheSeqLen &&
+						(slidingWindow <= 0 || cacheSeqLen-sinkPos < slidingWindow+blockSize)
+				}
 				if needsWrapBackup {
 					if wrappedBackups == nil {
 						wrappedBackups = make(kvcache.KVCacheTensors)
 					}
 					wrappedBackups[kKey] = kT
 					wrappedBackups[vKey] = vT
-					verifyInputs[2+2*i] = kT
-					verifyInputs[2+2*i+1] = vT
+					verifyInputs[cacheInputOffset+2*i] = kT
+					verifyInputs[cacheInputOffset+2*i+1] = vT
 				} else {
 					donatedK, err := DonateTensorBuffer(kT, r.backend, 0)
 					if err != nil {
 						blockTensor.FinalizeAll()
 						posTensor.FinalizeAll()
+						if commitIdxTensor != nil {
+							commitIdxTensor.FinalizeAll()
+						}
 						return genResult{}, err
 					}
 					donatedV, err := DonateTensorBuffer(vT, r.backend, 0)
 					if err != nil {
 						blockTensor.FinalizeAll()
 						posTensor.FinalizeAll()
+						if commitIdxTensor != nil {
+							commitIdxTensor.FinalizeAll()
+						}
 						return genResult{}, err
 					}
-					verifyInputs[2+2*i] = donatedK
-					verifyInputs[2+2*i+1] = donatedV
+					verifyInputs[cacheInputOffset+2*i] = donatedK
+					verifyInputs[cacheInputOffset+2*i+1] = donatedV
 				}
 			}
 			kvCacheTensors = nil
@@ -509,6 +606,9 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			verifyOutputs, err := verifyExec.Call(verifyInputs...)
 			blockTensor.FinalizeAll()
 			posTensor.FinalizeAll()
+			if commitIdxTensor != nil {
+				commitIdxTensor.FinalizeAll()
+			}
 			if err != nil {
 				for _, bt := range wrappedBackups {
 					bt.FinalizeAll()
@@ -517,13 +617,20 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			}
 
 			predTensor := verifyOutputs[0]
-			verifyHidden := verifyOutputs[1]
-			kvCacheTensors = r.kvCacheConfig.DeserializeTensors(verifyOutputs[2:])
+			var verifyHidden *tensors.Tensor
+			if hasHidden {
+				verifyHidden = verifyOutputs[1]
+				kvCacheTensors = r.kvCacheConfig.DeserializeTensors(verifyOutputs[2:])
+			} else {
+				kvCacheTensors = r.kvCacheConfig.DeserializeTensors(verifyOutputs[1:])
+			}
 
 			predIDs, err := tensors.CopyFlatData[int32](predTensor)
 			predTensor.FinalizeAll()
 			if err != nil {
-				verifyHidden.FinalizeAll()
+				if verifyHidden != nil {
+					verifyHidden.FinalizeAll()
+				}
 				for _, bt := range wrappedBackups {
 					bt.FinalizeAll()
 				}
@@ -551,6 +658,10 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			}
 
 			numCommitted := 1 + verifyRes.NumDraftAccepted
+			if isTokenDrafter {
+				tokenDrafter.Commit(numCommitted)
+			}
+			prevCommitIdx = int32(numCommitted - 1)
 			var nextAnchor int32
 			done := false
 
@@ -591,7 +702,9 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 						r.kvCacheConfig.Layout, r.kvCacheConfig.SinkPositions,
 						anchorPos+numCommitted, anchorPos+blockSize,
 					); err != nil {
-						verifyHidden.FinalizeAll()
+						if verifyHidden != nil {
+							verifyHidden.FinalizeAll()
+						}
 						for _, bt := range wrappedBackups {
 							bt.FinalizeAll()
 						}
@@ -604,7 +717,9 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			}
 
 			if done || len(allGenIDs) >= totalSteps {
-				verifyHidden.FinalizeAll()
+				if verifyHidden != nil {
+					verifyHidden.FinalizeAll()
+				}
 				decodeTime += time.Since(stepStart)
 				decodeCPUTime += support.CPUTime() - stepCPUStart
 				break

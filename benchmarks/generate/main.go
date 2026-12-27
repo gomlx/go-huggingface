@@ -30,6 +30,7 @@ import (
 	"github.com/gomlx/gomlx/ml/layers/attention/kvcache"
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/dflash"
+	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/draft"
 	"github.com/gomlx/gomlx/ml/zoo/transformer/generate/sample"
 	"github.com/gomlx/gomlx/ui/commandline"
 	"k8s.io/klog/v2"
@@ -41,8 +42,9 @@ var (
 	flagWarmup        = flag.Int("warmup", 1, "Number of initial examples skipped from summary timing averages (warm-up). Set to 0 to include all examples.")
 	flagDataset       = flag.String("dataset", datasetDolly, "Dataset to read prompts from: \"dolly\" (databricks-dolly-15k) or \"swebench\" (princeton-nlp/SWE-bench_Verified).")
 	flagModel         = flag.String("model", "", "HuggingFace model repository to use for generation (e.g. \"google/gemma-4-E2B-it\"). If empty, only browses the dataset.")
-	flagDraft         = flag.String("draft", "#auto", "Speculative decoding draft model (DFlash / DFlash2): \"#auto\" (default) auto-loads a companion dflash*.gguf in -model's repo when present, a \".gguf\" filename loads it from -model's repo, a HuggingFace repo spec loads an external draft repo, and \"\"/\"none\"/\"off\" disables drafting.")
-	flagDraftBlock    = flag.Int("draft_block", 0, "Draft block size (1 anchor + block-1 speculated tokens; e.g. 5 = 4 draft tokens). 0 defaults to the teacher-forced baseline's draft_block (for -model), 5 for Ollama llamacpp (8 for mlx) when a DRAFT layer is present, or the draft model's configured block_size. Set to 1 (or -draft=none) to disable Ollama drafting.")
+	flagDraft         = flag.String("draft", "#auto", "Speculative decoding draft model (DFlash / DFlash2 / loop_draft): \"#auto\" (default) auto-loads a companion dflash*.gguf in -model's repo when present or enables loop_draft on looped models (e.g. Dory2.0), \"loop_draft\" forces self-speculative loop drafting, a \".gguf\" filename loads it from -model's repo, a HuggingFace repo spec loads an external draft repo, and \"\"/\"none\"/\"off\" disables drafting.")
+	flagDraftBlock    = flag.Int("draft_block", 0, "Draft block size (1 anchor + block-1 speculated tokens; e.g. 4 = 3 draft tokens for loop_draft, 5 = 4 draft tokens for DFlash2). 0 defaults to the teacher-forced baseline's draft_block (for -model), 5 for Ollama llamacpp (8 for mlx) when a DRAFT layer is present, or the draft model's configured block_size (4 for loop_draft). Set to 1 (or -draft=none) to disable drafting.")
+	flagDraftLoops    = flag.Int("draft_loops", 1, "Recurrent loop count for self-speculative loop_draft drafting on looped models such as Dory2.0 (default 1).")
 	flagOllama        = flag.String("ollama", "", "Ollama model name to use for generation (e.g. \"gemma4:e2b-it-bf16\"). If both -model and -ollama are set, compares their outputs.")
 	flagOllamaHost    = flag.String("ollama_host", "", "Ollama server base URL (defaults to OLLAMA_HOST env var or http://localhost:11434).")
 	flagOllamaRaw     = flag.Bool("ollama_raw", false, "Send pre-formatted raw prompts (raw: true) to Ollama bypassing its Modelfile template/renderer, matching GoMLX's chat template and -system_prompt.")
@@ -185,7 +187,7 @@ type generatorRunner struct {
 	promptExecDynamic      *model.Exec
 	genExec                *model.Exec
 	dflashModel            *transformer.DFlashModel
-	drafter                *dflash.Drafter
+	drafter                draft.Drafter
 	draftName              string
 	draftTargetLayers      []int
 	draftSlidingWindow     int
@@ -306,7 +308,7 @@ func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock i
 
 	var (
 		dflashModel        *transformer.DFlashModel
-		drafter            *dflash.Drafter
+		drafter            draft.Drafter
 		draftTargetLayers  []int
 		draftSlidingWindow int
 		draftName          string
@@ -315,7 +317,33 @@ func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock i
 	draftLower := strings.ToLower(draftSpec)
 	draftDisabled := draftSpec == "" || draftLower == "none" || draftLower == "false" || draftLower == "off"
 	draftAuto := draftLower == "#auto" || draftLower == "auto"
-	if !draftDisabled && (!draftAuto || len(hfModel.DraftGGUFFiles()) > 0) {
+	wantLoopDraft := draftLower == "loop_draft" || draftLower == "loop"
+	if !draftDisabled && (wantLoopDraft || (draftAuto && len(hfModel.DraftGGUFFiles()) == 0 && hfModel.CanLoopDraft() && hfModel.NumRecurrentLoops() > *flagDraftLoops)) {
+		if !hfModel.CanLoopDraft() {
+			backend.Finalize()
+			return nil, fmt.Errorf("loop_draft requires a looped model with NumRecurrentLoops > 1 (got model_type=%q, loops=%d)", hfModel.Config.ModelType, hfModel.NumRecurrentLoops())
+		}
+		draftLoops := *flagDraftLoops
+		if draftLoops <= 0 {
+			draftLoops = 1
+		}
+		if draftLoops >= hfModel.NumRecurrentLoops() {
+			backend.Finalize()
+			return nil, fmt.Errorf("loop_draft requires -draft_loops (%d) < target loops (%d)", draftLoops, hfModel.NumRecurrentLoops())
+		}
+		// Preserve target-only loop seam weights (only used on loop > 0) when donating shared Store weights.
+		store.WithKeepUnusedOnDonate(true)
+		modelDefaultBlock := 4 // NVIDIA's recommended num_speculative_tokens=3 (1 anchor + 3 draft tokens)
+		effectiveBlock := resolveDraftBlockSize(*flagDraftBlock, teacherDraftBlock, modelDefaultBlock)
+		if effectiveBlock < 2 {
+			effectiveBlock = modelDefaultBlock
+		}
+		drafter = hfModel.NewLoopDrafter(store, draftLoops, effectiveBlock).
+			WithDonateStore(*flagDonateStore)
+		draftName = fmt.Sprintf("loop_draft(loops=%d)", draftLoops)
+		fmt.Printf("- Draft description: self-speculative loop_draft (draft_loops=%d -> target_loops=%d, block=%d, 0 extra weights)\n",
+			draftLoops, hfModel.NumRecurrentLoops(), effectiveBlock)
+	} else if !draftDisabled && (!draftAuto || len(hfModel.DraftGGUFFiles()) > 0) {
 		fmt.Printf("- Loading DFlash draft model (%q)... ", draftSpec)
 		start = time.Now()
 		var draftErr error
@@ -374,6 +402,9 @@ func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock i
 	kvCacheConfig := hfModel.KVCacheConfig()
 	tm := hfModel.CreateGoMLXModel(store.RootScope())
 	tm.PopulateKVCacheConfigs()
+	if drafter != nil && kvCacheConfig.HasLinearLayers() {
+		kvCacheConfig.LinearState.HistorySlots = drafter.BlockSize()
+	}
 	fmt.Printf("- Compute dtype: %s (norm: %s, KV cache: %s)\n",
 		tm.DType,
 		func() dtypes.DType {
@@ -462,8 +493,8 @@ func (r *generatorRunner) close() {
 	if r.draftVerifyExec != nil {
 		r.draftVerifyExec.Finalize()
 	}
-	if r.drafter != nil {
-		r.drafter.Finalize()
+	if f, ok := r.drafter.(interface{ Finalize() }); ok {
+		f.Finalize()
 	}
 	if r.onnxState != nil {
 		r.onnxState.close()

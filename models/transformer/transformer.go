@@ -579,14 +579,49 @@ func (m *Model) ForwardWithHiddenStates(
 	captureLayers []int,
 	onlyLastTokenLogits bool,
 ) (logits *graph.Node, capturedHidden *graph.Node, updatedCache mltransformer.KVCacheNodes) {
+	return m.ForwardSpeculative(scope, tokenIds, positionIds, seqLen, attentionMask, cache, nil, captureLayers, onlyLastTokenLogits)
+}
+
+// ForwardSpeculative performs a speculative decoding forward pass with optional linear-state
+// rollback via commitIdx (scalar Int32 in [0, blockSize-1], selecting the active starting slot
+// in history-buffered linear attention layers such as Dory2.0's Gated Delta Product) and optional
+// intermediate hidden-state capture for DFlash / DFlash2 drafters.
+func (m *Model) ForwardSpeculative(
+	scope *model.Scope,
+	tokenIds *graph.Node,
+	positionIds *graph.Node,
+	seqLen *graph.Node,
+	attentionMask *graph.Node,
+	cache mltransformer.KVCacheNodes,
+	commitIdx *graph.Node,
+	captureLayers []int,
+	onlyLastTokenLogits bool,
+) (logits *graph.Node, capturedHidden *graph.Node, updatedCache mltransformer.KVCacheNodes) {
 	tm := m.CreateGoMLXModel(scope)
 	opts := mltransformer.CallOptions{
-		PositionIds:         positionIds,
-		Cache:               cache,
-		SeqLen:              seqLen,
-		AttentionMask:       attentionMask,
-		OnlyLastTokenLogits: onlyLastTokenLogits,
-		CaptureHiddenLayers: captureLayers,
+		PositionIds:          positionIds,
+		Cache:                cache,
+		SeqLen:               seqLen,
+		AttentionMask:        attentionMask,
+		OnlyLastTokenLogits:  onlyLastTokenLogits,
+		CaptureHiddenLayers:  captureLayers,
+		LinearStateCommitIdx: commitIdx,
 	}
 	return tm.ForwardWithHiddenStates(tokenIds, opts)
+}
+
+// CanLoopDraft reports whether this model supports self-speculative loop drafting ("loop_draft"),
+// which runs the same model weights at a smaller loop count on a separate lightweight cache set
+// (e.g. NVIDIA Dory2.0 configured with NumRecurrentLoops() > 1).
+func (m *Model) CanLoopDraft() bool {
+	return m.Config.ModelType == "dory2" && m.NumRecurrentLoops() > 1
+}
+
+// NewLoopDrafter creates a self-speculative [mltransformer.LoopDrafter] sharing 100% of weights
+// from store (zero weight duplication) and drafting at draftLoops (default 1) with blockSize
+// (default 4, i.e., 1 anchor + 3 speculated tokens).
+func (m *Model) NewLoopDrafter(store *model.Store, draftLoops, blockSize int) *mltransformer.LoopDrafter {
+	tm := m.CreateGoMLXModel(store.RootScope())
+	tm.PopulateKVCacheConfigs()
+	return mltransformer.NewLoopDrafter(tm, draftLoops, blockSize)
 }
