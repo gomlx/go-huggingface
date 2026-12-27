@@ -113,6 +113,8 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			arch = mltransformer.ArchitectureQwen35
 		case "muse_glimmer", "muse_glimmer_text", "muse-glimmer":
 			arch = mltransformer.ArchitectureMuseGlimmer
+		case "dory2":
+			arch = mltransformer.ArchitectureDory2
 		default:
 			arch = mltransformer.ArchitectureGemma3
 		}
@@ -136,7 +138,10 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			tm.WithRMSNormOffset(0.0)
 			tm.WithQueryKeyScale(1.0)
 		}
-		if arch == mltransformer.ArchitectureMuseGlimmer {
+		if arch == mltransformer.ArchitectureDory2 {
+			// Dory2.0 full-attention layers use NoPE (no positional embeddings).
+			tm.WithPositionalEncoder(nil)
+		} else if arch == mltransformer.ArchitectureMuseGlimmer {
 			// Muse Glimmer uses scaleless RMSNorm on token embeddings (no sqrt(hidden_size) scaling),
 			// distinct post_norm_eps (default 1e-8) on post-attention/post-FFN sandwich norms,
 			// final RMSNorm without +1 offset, and final logit scaling before tanh softcapping.
@@ -207,6 +212,63 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 				WithLinearNumValueHeads(numValueHeads).
 				WithLinearStateDType(stateDType)
 		}
+		if arch == mltransformer.ArchitectureDory2 {
+			// Dory2.0 uses standard one-centered RMSNorm (offset=0), NoPE attention,
+			// Gated Delta Product (GDP) linear attention with interleaved Q/K head groups,
+			// and elastic latent recurrence over its shared recurrent block.
+			tm.WithRMSNormOffset(0.0).
+				WithLinearTiledKVHeads(false)
+			convKernelDim := m.Config.LinearConvKernelDim
+			if convKernelDim == 0 {
+				convKernelDim = 4
+			}
+			keyHeadDim := m.Config.LinearKeyHeadDim
+			if keyHeadDim == 0 {
+				keyHeadDim = 64
+			}
+			valueHeadDim := m.Config.LinearValueHeadDim
+			if valueHeadDim == 0 {
+				valueHeadDim = 32
+			}
+			numKeyHeads := m.Config.LinearNumKeyHeads
+			if numKeyHeads == 0 {
+				numKeyHeads = 8
+			}
+			numValueHeads := m.Config.LinearNumValueHeads
+			if numValueHeads == 0 {
+				numValueHeads = 96
+			}
+			numHouseholder := m.Config.LinearNumHouseholder
+			if numHouseholder == 0 {
+				numHouseholder = 3
+			}
+			stateDType := dtypes.Float32
+			if m.Config.MambaSSMDType == "bfloat16" {
+				stateDType = dtypes.BFloat16
+			} else if m.Config.MambaSSMDType == "float16" {
+				stateDType = dtypes.Float16
+			}
+			loopInputMixing := true
+			if m.Config.LoopInputMixing != nil {
+				loopInputMixing = *m.Config.LoopInputMixing
+			}
+			tm.WithLinearConvKernelDim(convKernelDim).
+				WithLinearKeyHeadDim(keyHeadDim).
+				WithLinearValueHeadDim(valueHeadDim).
+				WithLinearNumKeyHeads(numKeyHeads).
+				WithLinearNumValueHeads(numValueHeads).
+				WithLinearNumHouseholder(numHouseholder).
+				WithLinearStateDType(stateDType).
+				WithNumInputLayers(m.Config.NumInputLayers).
+				WithNumRecurrentLayers(m.Config.NumRecurrentLayers).
+				WithNumOutputLayers(m.Config.NumOutputLayers).
+				WithNumRecurrentLoops(m.NumRecurrentLoops()).
+				WithRecurrentKVCacheMode(m.RecurrentKVCacheMode()).
+				WithLoopConditioningHiddenSize(m.Config.LoopConditioningHiddenSize).
+				WithLoopConditioningMaxLoops(m.Config.LoopConditioningMaxLoops).
+				WithLoopAdapterRank(m.Config.LoopAdapterRank).
+				WithLoopInputMixing(loopInputMixing)
+		}
 		if m.Config.QueryPreAttnScalar > 0 {
 			tm.WithQueryKeyScale(1.0 / math.Sqrt(m.Config.QueryPreAttnScalar))
 		}
@@ -224,6 +286,8 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 					layerTypes[i] = mltransformer.LocalLayer
 				case "linear_attention":
 					layerTypes[i] = mltransformer.LinearLayer
+				case "mlp":
+					layerTypes[i] = mltransformer.MLPLayer
 				default:
 					layerTypes[i] = mltransformer.GlobalLayer
 				}
@@ -256,7 +320,10 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			tm.WithLayerTypes(layerTypes)
 		}
 
-		if arch == mltransformer.ArchitectureMuseGlimmer {
+		if arch == mltransformer.ArchitectureDory2 {
+			// Dory2.0 full-attention layers use NoPE (no positional embeddings).
+			tm.WithPositionalEncoder(nil)
+		} else if arch == mltransformer.ArchitectureMuseGlimmer {
 			// Muse Glimmer uses iRoPE: sliding_attention layers apply RoPE (interleaved in GGUF,
 			// NEOX split-half in HuggingFace safetensors), while full_attention layers use NoPE
 			// (no positional encoding). Leave default posEncoder nil and assign per-layer RoPE

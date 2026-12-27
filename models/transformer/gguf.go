@@ -227,6 +227,62 @@ func (m *Model) applyGGUFMetadata(f *gguf.File) {
 			m.Config.LinearValueHeadDim = innerSize / m.Config.LinearNumValueHeads
 		}
 	}
+	if m.Config.LinearNumHouseholder == 0 {
+		m.Config.LinearNumHouseholder = getInt("ssm.householder_count")
+	}
+	if m.Config.NumInputLayers == 0 {
+		m.Config.NumInputLayers = getInt("input_layer_count")
+	}
+	if m.Config.NumRecurrentLayers == 0 {
+		m.Config.NumRecurrentLayers = getInt("recurrent_layer_count")
+	}
+	if m.Config.NumOutputLayers == 0 {
+		m.Config.NumOutputLayers = getInt("output_layer_count")
+	}
+	if m.Config.NumRecurrentLoops == 0 {
+		m.Config.NumRecurrentLoops = getInt("num_loops")
+	}
+	if m.Config.RecurrentKVCacheMode == "" && arch != "" {
+		if kv, ok := f.GetKeyValue(arch + ".recurrent_kv_cache_mode"); ok {
+			m.Config.RecurrentKVCacheMode = kv.String()
+		}
+	}
+	if m.Config.LoopConditioningHiddenSize == 0 {
+		m.Config.LoopConditioningHiddenSize = getInt("loop_conditioning.hidden_size")
+	}
+	if m.Config.LoopConditioningMaxLoops == 0 {
+		m.Config.LoopConditioningMaxLoops = getInt("loop_conditioning.max_loops")
+	}
+	if m.Config.LoopAdapterRank == 0 {
+		m.Config.LoopAdapterRank = getInt("loop_adapter_rank")
+	}
+	if m.Config.LoopInputMixing == nil && arch != "" {
+		if kv, ok := f.GetKeyValue(arch + ".loop_input_mixing"); ok {
+			if b, isBool := kv.Raw().(bool); isBool {
+				m.Config.LoopInputMixing = &b
+			}
+		}
+	}
+	if len(m.Config.LayerTypes) == 0 && arch == "dory2" {
+		if kv, ok := f.GetKeyValue(arch + ".layer_pattern"); ok {
+			pattern := kv.String()
+			if len(pattern) > 0 {
+				m.Config.LayerTypes = make([]string, len(pattern))
+				for i, ch := range pattern {
+					switch ch {
+					case 'M':
+						m.Config.LayerTypes[i] = "linear_attention"
+					case '*':
+						m.Config.LayerTypes[i] = "full_attention"
+					case '-':
+						m.Config.LayerTypes[i] = "mlp"
+					default:
+						m.Config.LayerTypes[i] = "full_attention"
+					}
+				}
+			}
+		}
+	}
 	if len(m.Config.RoPEParameters) == 0 {
 		ropeDimCount := getInt("rope.dimension_count")
 		headDim := m.Config.HeadDim
@@ -262,6 +318,8 @@ func (m *Model) applyGGUFMetadata(f *gguf.File) {
 			m.Config.HiddenAct = "gelu"
 		case "gemma", "gemma2", "gemma3":
 			m.Config.HiddenActivation = "gelu_pytorch_tanh"
+		case "dory2":
+			m.Config.HiddenAct = "relu2"
 		default:
 			m.Config.HiddenAct = "silu"
 		}
@@ -349,6 +407,7 @@ func (m *Model) ggufDTypes() (modelDType, normDType dtypes.DType) {
 	}
 
 	isBert := m.isBertModel()
+	isDory2 := m.isDory2Model()
 	for _, info := range m.parsedGGUF.TensorInfos {
 		if _, quantOK := info.Type.ToGGMLQuantType(); quantOK {
 			return dtypes.Float32, dtypes.Float32
@@ -369,7 +428,7 @@ func (m *Model) ggufDTypes() (modelDType, normDType dtypes.DType) {
 		if layerNum, isWeight, isQKV := parseGGUFFusedQKV(info.Name); isQKV && !ggufIsLinearAttnLayer(m.parsedGGUF, layerNum) {
 			_ = isWeight
 		} else {
-			_, varName, mapped := mapGGUFTensorName(info.Name, isBert, ggufIsLinearAttnTensor(m.parsedGGUF, info.Name))
+			_, varName, mapped := mapGGUFTensorNameForArch(info.Name, isBert, isDory2, ggufIsLinearAttnTensor(m.parsedGGUF, info.Name))
 			if !mapped {
 				continue
 			}
@@ -449,6 +508,7 @@ func (m *Model) loadStoreGGUF(backend compute.Backend, store *model.Store, filte
 	defer reader.Close()
 
 	isBert := m.isBertModel()
+	isDory2 := m.isDory2Model()
 	targetModelDType, targetNormDType := m.ggufDTypes()
 	var totalParams int64
 	var totalBytes int64
@@ -483,7 +543,7 @@ func (m *Model) loadStoreGGUF(backend compute.Backend, store *model.Store, filte
 			continue
 		}
 
-		scopePath, varName, ok := mapGGUFTensorName(info.Name, isBert, ggufIsLinearAttnTensor(m.parsedGGUF, info.Name))
+		scopePath, varName, ok := mapGGUFTensorNameForArch(info.Name, isBert, isDory2, ggufIsLinearAttnTensor(m.parsedGGUF, info.Name))
 		if !ok {
 			klog.V(1).Infof("Skipping unmapped GGUF tensor %q in %s", info.Name, filepath.Base(m.ggufFile))
 			continue
@@ -600,6 +660,10 @@ func (m *Model) isBertModel() bool {
 	return len(m.Config.Architectures) > 0 && m.Config.Architectures[0] == "BertModel"
 }
 
+func (m *Model) isDory2Model() bool {
+	return strings.EqualFold(strings.TrimSpace(m.Config.ModelType), "dory2")
+}
+
 // ggufIsLinearAttnLayer reports whether block layerNum in GGUF file f is a linear-attention /
 // Gated DeltaNet layer (identified by the presence of ssm_out.weight or ssm_conv1d.weight).
 func ggufIsLinearAttnLayer(f *gguf.File, layerNum int) bool {
@@ -626,6 +690,10 @@ func ggufIsLinearAttnTensor(f *gguf.File, ggufName string) bool {
 
 // mapGGUFTensorName maps GGUF canonical tensor names to GoMLX Scope paths and variable names.
 func mapGGUFTensorName(ggufName string, isBert, isLinearAttn bool) (scopePath []string, varName string, ok bool) {
+	return mapGGUFTensorNameForArch(ggufName, isBert, false, isLinearAttn)
+}
+
+func mapGGUFTensorNameForArch(ggufName string, isBert, isDory2, isLinearAttn bool) (scopePath []string, varName string, ok bool) {
 	switch ggufName {
 	case "token_embd.weight":
 		return []string{"token_embed"}, "embeddings", true
@@ -651,6 +719,39 @@ func mapGGUFTensorName(ggufName string, isBert, isLinearAttn bool) (scopePath []
 		return []string{"output", "dense"}, "weights", true
 	case "output.bias":
 		return []string{"output", "dense"}, "biases", true
+	// Dory2.0 top-level loop tensors.
+	case "loop_cond_up.weight":
+		return []string{"loop_conditioner", "mlp_0", "dense"}, "weights", true
+	case "loop_cond_up.bias":
+		return []string{"loop_conditioner", "mlp_0", "dense"}, "biases", true
+	case "loop_cond_down.weight":
+		return []string{"loop_conditioner", "mlp_2", "dense"}, "weights", true
+	case "loop_cond_down.bias":
+		return []string{"loop_conditioner", "mlp_2", "dense"}, "biases", true
+	case "loop_entry_norm.weight":
+		return []string{"loop_seam", "entry_norm", "rms_norm"}, "scale", true
+	case "loop_entry_gamma.weight":
+		return []string{"loop_seam", "entry_gamma", "dense"}, "weights", true
+	case "loop_entry_gamma.bias":
+		return []string{"loop_seam", "entry_gamma", "dense"}, "biases", true
+	case "loop_entry_beta.weight":
+		return []string{"loop_seam", "entry_beta", "dense"}, "weights", true
+	case "loop_entry_beta.bias":
+		return []string{"loop_seam", "entry_beta", "dense"}, "biases", true
+	case "loop_exit_gate.weight":
+		return []string{"loop_seam", "exit_gate", "dense"}, "weights", true
+	case "loop_exit_gate.bias":
+		return []string{"loop_seam", "exit_gate", "dense"}, "biases", true
+	case "loop_input_mix.weight":
+		return []string{"loop_seam", "input_mix", "dense"}, "weights", true
+	case "loop_input_mix.bias":
+		return []string{"loop_seam", "input_mix", "dense"}, "biases", true
+	case "state_update.weight":
+		return []string{"state_update", "proj", "dense"}, "weights", true
+	case "state_update.bias":
+		return []string{"state_update", "proj", "dense"}, "biases", true
+	case "state_alpha.weight":
+		return []string{"state_update"}, "base_alpha_raw", true
 	}
 
 	var layerNum int
@@ -706,14 +807,23 @@ func mapGGUFTensorName(ggufName string, isBert, isLinearAttn bool) (scopePath []
 		case "post_ffw_norm.weight":
 			return []string{layerScope, "post_feedforward_norm", "rms_norm"}, "scale", true
 		case "attn_q.weight":
+			if isDory2 && isLinearAttn {
+				return []string{layerScope, "linear_attn", "q_proj", "dense"}, "weights", true
+			}
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "query", "dense"}, "weights", true
 		case "attn_q.bias":
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "query", "dense"}, "biases", true
 		case "attn_k.weight":
+			if isDory2 && isLinearAttn {
+				return []string{layerScope, "linear_attn", "k_proj", "dense"}, "weights", true
+			}
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "key", "dense"}, "weights", true
 		case "attn_k.bias":
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "key", "dense"}, "biases", true
 		case "attn_v.weight":
+			if isDory2 && isLinearAttn {
+				return []string{layerScope, "linear_attn", "v_proj", "dense"}, "weights", true
+			}
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "value", "dense"}, "weights", true
 		case "attn_v.bias":
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "value", "dense"}, "biases", true
@@ -735,22 +845,61 @@ func mapGGUFTensorName(ggufName string, isBert, isLinearAttn bool) (scopePath []
 			}
 		case "attn_gate.weight":
 			if isLinearAttn {
+				if isDory2 {
+					return []string{layerScope, "linear_attn", "z_proj", "dense"}, "weights", true
+				}
 				return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "weights", true
 			}
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "gate", "dense"}, "weights", true
 		case "attn_gate.bias":
 			if isLinearAttn {
+				if isDory2 {
+					return []string{layerScope, "linear_attn", "z_proj", "dense"}, "biases", true
+				}
 				return []string{layerScope, "linear_attn", "in_proj_z", "dense"}, "biases", true
 			}
 			return []string{layerScope, "self_attn", "MultiHeadAttention", "gate", "dense"}, "biases", true
 		case "ssm_alpha.weight":
+			if isDory2 {
+				return []string{layerScope, "linear_attn", "a_proj", "dense"}, "weights", true
+			}
 			return []string{layerScope, "linear_attn", "in_proj_a", "dense"}, "weights", true
 		case "ssm_alpha.bias":
+			if isDory2 {
+				return []string{layerScope, "linear_attn", "a_proj", "dense"}, "biases", true
+			}
 			return []string{layerScope, "linear_attn", "in_proj_a", "dense"}, "biases", true
 		case "ssm_beta.weight":
+			if isDory2 {
+				return []string{layerScope, "linear_attn", "b_proj", "dense"}, "weights", true
+			}
 			return []string{layerScope, "linear_attn", "in_proj_b", "dense"}, "weights", true
 		case "ssm_beta.bias":
+			if isDory2 {
+				return []string{layerScope, "linear_attn", "b_proj", "dense"}, "biases", true
+			}
 			return []string{layerScope, "linear_attn", "in_proj_b", "dense"}, "biases", true
+		// Dory2.0 per-layer loop conditioning tensors.
+		case "loop_gamma.weight":
+			return []string{layerScope, "loop_conditioning", "gamma_head", "dense"}, "weights", true
+		case "loop_gamma.bias":
+			return []string{layerScope, "loop_conditioning", "gamma_head", "dense"}, "biases", true
+		case "loop_beta.weight":
+			return []string{layerScope, "loop_conditioning", "beta_head", "dense"}, "weights", true
+		case "loop_beta.bias":
+			return []string{layerScope, "loop_conditioning", "beta_head", "dense"}, "biases", true
+		case "loop_gate.weight":
+			return []string{layerScope, "loop_conditioning", "gate_head", "dense"}, "weights", true
+		case "loop_gate.bias":
+			return []string{layerScope, "loop_conditioning", "gate_head", "dense"}, "biases", true
+		case "loop_adapter_gate.weight":
+			return []string{layerScope, "loop_conditioning", "adapter_gate", "dense"}, "weights", true
+		case "loop_adapter_gate.bias":
+			return []string{layerScope, "loop_conditioning", "adapter_gate", "dense"}, "biases", true
+		case "loop_adapter_up.weight":
+			return []string{layerScope, "loop_conditioning", "up_proj", "dense"}, "weights", true
+		case "loop_adapter_down.weight":
+			return []string{layerScope, "loop_conditioning", "down_proj", "dense"}, "weights", true
 		case "ssm_out.weight":
 			return []string{layerScope, "linear_attn", "out_proj", "dense"}, "weights", true
 		case "ssm_out.bias":

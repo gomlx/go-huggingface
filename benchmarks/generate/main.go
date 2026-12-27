@@ -55,8 +55,10 @@ var (
 	flagDonateStore   = flag.Bool("donate_store", true, "Donate model weights to shared backend constants for pre-packing without duplicating memory.")
 	flagMMap          = flag.Bool("mmap", false, "Use memory-mapped file I/O (mmap) when loading safetensors weights. Disabling mmap avoids counting the file size toward MaxRSS.")
 	flagForceF32      = flag.Bool("force_f32", false, "Force Float32 weights and computation instead of native Float16/BFloat16.")
-	flagDType         = flag.String("dtype", "", "Optional computation/activation dtype override for GoMLX models (\"\", \"f32\", \"f16\", \"bf16\"). Useful for testing half-precision activations on quantized GGUF models.")
-	flagKVDType       = flag.String("kv_dtype", "", "Optional KV cache dtype override for GoMLX models (\"\", \"f32\", \"f16\", \"bf16\"). Useful for half-precision KV cache with Float32 activations on quantized GGUF models.")
+	flagDType            = flag.String("dtype", "", "Optional computation/activation dtype override for GoMLX models (\"\", \"f32\", \"f16\", \"bf16\"). Useful for testing half-precision activations on quantized GGUF models.")
+	flagKVDType          = flag.String("kv_dtype", "", "Optional KV cache dtype override for GoMLX models (\"\", \"f32\", \"f16\", \"bf16\"). Useful for half-precision KV cache with Float32 activations on quantized GGUF models.")
+	flagLoops            = flag.Int("loops", 0, "Optional recurrent loop count override for looped models (e.g. 1..4 for Dory2.0). 0 uses the model config default.")
+	flagRecurrentKVMode  = flag.String("recurrent_kv_cache_mode", "", "Optional recurrent KV cache mode override for looped models (\"per_loop\" or \"last_loop\"). Empty uses the model config default.")
 	flagCPUProf       = flag.String("cpuprof", "", "If set, writes a CPU profile of the generation loop to this file.")
 	flagQuiet         = flag.Bool("quiet", false, "Only print the final summary averages, suppressing item-by-item output.")
 	flagSave          = flag.String("save", "", "If set, writes generated sentences, timings, speeds, and flags to this JSON file indexed by example number.")
@@ -275,6 +277,12 @@ func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock i
 	}
 	if overrideKVDType != dtypes.InvalidDType {
 		hfModel.WithKVCacheDType(overrideKVDType)
+	}
+	if *flagLoops > 0 {
+		hfModel.WithNumRecurrentLoops(*flagLoops)
+	}
+	if *flagRecurrentKVMode != "" {
+		hfModel.WithRecurrentKVCacheMode(*flagRecurrentKVMode)
 	}
 	fmt.Printf("done (%s)\n", humanize.Duration(time.Since(start)))
 

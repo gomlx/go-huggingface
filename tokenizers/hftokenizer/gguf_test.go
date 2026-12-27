@@ -212,3 +212,42 @@ func TestNewFromGGUF_Inkling2PreTokenizer(t *testing.T) {
 	ids := tok.Encode("ab 1234<|eot|>")
 	assert.Equal(t, []int{12, 8, 9, 5, 3, 13}, ids)
 }
+
+func TestNewFromGGUF_PixtralPreTokenizer(t *testing.T) {
+	// Dory2.0 (pixtral) splits digits individually (\p{N}) and separates leading punctuation/spaces.
+	addBos := false
+	params := GGUFTokenizerParams{
+		Model: "gpt2",
+		Pre:   "pixtral",
+		Tokens: []string{
+			"0", "1", "2", "3",
+			"a", "b", "ab", "Ġ", "Ġa", "Ġab",
+			"<|im_start|>", "<|im_end|>",
+		},
+		TokenTypes: []int32{
+			1, 1, 1, 1,
+			1, 1, 1, 1, 1, 1,
+			3, 3,
+		},
+		Merges: []string{
+			"a b",
+			"Ġ a",
+			"Ġa b",
+		},
+		BosTokenID:     -1,
+		EosTokenID:     11,
+		AddBosToken:    &addBos,
+		UnknownTokenID: -1,
+		SepTokenID:     -1,
+		PadTokenID:     11,
+		ClsTokenID:     -1,
+		MaskTokenID:    -1,
+	}
+
+	tok, err := NewFromGGUF(nil, params)
+	require.NoError(t, err)
+
+	ids := tok.Encode("<|im_start|>ab 123<|im_end|>")
+	assert.Equal(t, []int{10, 6, 7, 1, 2, 3, 11}, ids)
+	assert.Equal(t, "<|im_start|>ab 123<|im_end|>", tok.Decode(ids))
+}

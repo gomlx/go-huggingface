@@ -177,6 +177,22 @@ func NewFromGGUF(config *api.Config, params GGUFTokenizerParams) (*Tokenizer, er
 		useRegexFalse := false
 		preKind := strings.ToLower(strings.TrimSpace(params.Pre))
 		switch preKind {
+		case "pixtral":
+			tj.PreTokenizer = &PreTokenizer{
+				Type: "Sequence",
+				PreTokenizers: []PreTokenizer{
+					{
+						Type:     "Split",
+						Pattern:  &Pattern{Regex: `[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+`},
+						Behavior: "Isolated",
+					},
+					{
+						Type:           "ByteLevel",
+						AddPrefixSpace: addSpacePrefix,
+						UseRegex:       &useRegexFalse,
+					},
+				},
+			}
 		case "inkling2":
 			tj.PreTokenizer = &PreTokenizer{
 				Type: "Sequence",
