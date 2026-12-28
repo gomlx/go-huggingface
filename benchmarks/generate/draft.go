@@ -31,8 +31,12 @@ func (r *generatorRunner) newDraftPromptExec(useDynamic bool) (*model.Exec, erro
 		cache := r.kvCacheConfig.DeserializeNodes(cacheInputs)
 		g := tokens.Graph()
 		positionNode := Const(g, int32(0))
+		promptCaptureLayers := r.draftTargetLayers
+		if ld, ok := r.drafter.(*mltransformer.LoopDrafter); ok && len(promptCaptureLayers) == 0 && ld.InputCaptureLayer() >= 0 {
+			promptCaptureLayers = []int{ld.InputCaptureLayer()}
+		}
 		logits, capturedHidden, updatedCache := r.hfModel.ForwardWithHiddenStates(
-			scope, tokens, positionNode, seqLenNode, nil, cache, r.draftTargetLayers, true,
+			scope, tokens, positionNode, seqLenNode, nil, cache, promptCaptureLayers, true,
 		)
 		serializedUpdatedCache, err := r.kvCacheConfig.SerializeNodes(updatedCache)
 		if err != nil {
@@ -197,6 +201,8 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 	loopDrafter, isLoopDrafter := r.drafter.(*mltransformer.LoopDrafter)
 	hasLinear := r.kvCacheConfig.HasLinearLayers()
 	hasHidden := len(r.draftTargetLayers) > 0
+	shareLoopInputPrefill := isLoopDrafter && !hasHidden && loopDrafter.InputCaptureLayer() >= 0
+	hasPromptHidden := hasHidden || shareLoopInputPrefill
 	if isLoopDrafter {
 		loopDrafter.WithInitSeqLen(initSeqLen)
 	}
@@ -315,22 +321,43 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 	}
 
 	if isLoopDrafter {
-		prefillKey := fmt.Sprintf("loop_draft_prefill:%v:%d", r.backend.Capabilities().HasDynamicShapes(), initSeqLen)
-		if !r.backend.Capabilities().HasDynamicShapes() {
-			prefillKey = fmt.Sprintf("loop_draft_prefill:%d:%d", promptLen, initSeqLen)
-		}
-		if !r.compiledShapes[prefillKey] {
-			cStart := time.Now()
-			if err := loopDrafter.CompilePrefill(r.backend, promptLen, initSeqLen); err != nil {
-				promptTensor.FinalizeAll()
-				if seqLenTensor != nil {
-					seqLenTensor.FinalizeAll()
-				}
-				return genResult{}, fmt.Errorf("loop_draft prefill compile failed: %w", err)
+		useSharedInput := shareLoopInputPrefill && bucketLen == promptLen
+		if useSharedInput {
+			prefillKey := fmt.Sprintf("loop_draft_prefill_shared:%v:%d", r.backend.Capabilities().HasDynamicShapes(), initSeqLen)
+			if !r.backend.Capabilities().HasDynamicShapes() {
+				prefillKey = fmt.Sprintf("loop_draft_prefill_shared:%d:%d", promptLen, initSeqLen)
 			}
-			r.compiledShapes[prefillKey] = true
-			compileTime += time.Since(cStart)
-			compileCount++
+			if !r.compiledShapes[prefillKey] {
+				cStart := time.Now()
+				if err := loopDrafter.CompilePrefillFromInputH(r.backend, promptLen, kvCacheTensors, initSeqLen); err != nil {
+					promptTensor.FinalizeAll()
+					if seqLenTensor != nil {
+						seqLenTensor.FinalizeAll()
+					}
+					return genResult{}, fmt.Errorf("loop_draft shared prefill compile failed: %w", err)
+				}
+				r.compiledShapes[prefillKey] = true
+				compileTime += time.Since(cStart)
+				compileCount++
+			}
+		} else {
+			prefillKey := fmt.Sprintf("loop_draft_prefill:%v:%d", r.backend.Capabilities().HasDynamicShapes(), initSeqLen)
+			if !r.backend.Capabilities().HasDynamicShapes() {
+				prefillKey = fmt.Sprintf("loop_draft_prefill:%d:%d", promptLen, initSeqLen)
+			}
+			if !r.compiledShapes[prefillKey] {
+				cStart := time.Now()
+				if err := loopDrafter.CompilePrefill(r.backend, promptLen, initSeqLen); err != nil {
+					promptTensor.FinalizeAll()
+					if seqLenTensor != nil {
+						seqLenTensor.FinalizeAll()
+					}
+					return genResult{}, fmt.Errorf("loop_draft prefill compile failed: %w", err)
+				}
+				r.compiledShapes[prefillKey] = true
+				compileTime += time.Since(cStart)
+				compileCount++
+			}
 		}
 		stepKey := fmt.Sprintf("loop_draft_step:%d", initSeqLen)
 		if !r.compiledShapes[stepKey] {
@@ -382,8 +409,13 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 	}
 
 	firstToken := outputs[0]
-	if hasHidden {
-		pendingHidden = outputs[1]
+	var sharedInputH *tensors.Tensor
+	if hasPromptHidden {
+		if shareLoopInputPrefill {
+			sharedInputH = outputs[1]
+		} else {
+			pendingHidden = outputs[1]
+		}
 		kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[2:])
 	} else {
 		kvCacheTensors = r.kvCacheConfig.DeserializeTensors(outputs[1:])
@@ -392,12 +424,28 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 	predicted, err := extractSingleToken(firstToken)
 	firstToken.FinalizeAll()
 	if err != nil {
+		if sharedInputH != nil {
+			sharedInputH.FinalizeAll()
+		}
 		return genResult{}, err
 	}
 
-	if isTokenDrafter {
-		if err := tokenDrafter.Prefill(r.backend, promptInt32[:promptLen]); err != nil {
-			return genResult{}, fmt.Errorf("draft prefill failed: %w", err)
+	if shareLoopInputPrefill && sharedInputH != nil && sharedInputH.Shape().Dimensions[1] == promptLen {
+		pErr := loopDrafter.PrefillFromInputH(r.backend, sharedInputH, kvCacheTensors)
+		sharedInputH.FinalizeAll()
+		sharedInputH = nil
+		if pErr != nil {
+			return genResult{}, fmt.Errorf("draft shared prefill failed: %w", pErr)
+		}
+	} else {
+		if sharedInputH != nil {
+			sharedInputH.FinalizeAll()
+			sharedInputH = nil
+		}
+		if isTokenDrafter {
+			if err := tokenDrafter.Prefill(r.backend, promptInt32[:promptLen]); err != nil {
+				return genResult{}, fmt.Errorf("draft prefill failed: %w", err)
+			}
 		}
 	}
 

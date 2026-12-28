@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- 2026/12/28:
+  - `benchmarks/generate`:
+    - Added even bucketed speculative verify length (`verifyBlockBucket`: `2, 4, 6, ..., maxBlock`) in `draft.go` so dynamic-confidence `loop_draft` rounds avoid padding short blocks to `maxBlock` while maintaining stable CUDA Graph replay.
+    - Wired shared unconditioned input-block draft prefill (`LoopDrafter.{InputCaptureLayer,CompilePrefillFromInputH,PrefillFromInputH}`) into `benchmarks/generate/draft.go`, skipping Dory2.0's 14 unconditioned input layers during `loop_draft` prefill (`-5%` to `-14%` TTFT with bit-exact parity).
+
 - 2026/12/27:
   - `tokenizers/hftokenizer`:
     - Added `"pixtral"` GGUF BPE pre-tokenizer (`tokenizer.ggml.pre = "pixtral"`) matching Dory2.0's `tokenizer.json`, with unit test `TestNewFromGGUF_PixtralPreTokenizer` in `gguf_test.go`.
