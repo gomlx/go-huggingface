@@ -417,6 +417,10 @@ func newGeneratorRunner(modelRepo string, refDate time.Time, teacherDraftBlock i
 	if drafter != nil && kvCacheConfig.HasLinearLayers() {
 		kvCacheConfig.LinearState.HistorySlots = drafter.BlockSize()
 	}
+	if pruneLayer := tm.PrefillPruneLayer(); pruneLayer >= 0 && pruneLayer < tm.NumLayers {
+		fmt.Printf("- Prefill last-token pruning: from layer %d/%d (%d trailing stateless layer(s) + final_norm + lm_head)\n",
+			pruneLayer, tm.NumLayers, tm.NumLayers-pruneLayer)
+	}
 	fmt.Printf("- Compute dtype: %s (norm: %s, KV cache: %s)\n",
 		tm.DType,
 		func() dtypes.DType {
