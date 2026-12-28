@@ -105,6 +105,23 @@ func (r *generatorRunner) getDraftPromptExec(useDynamic bool) (*model.Exec, erro
 	return r.draftPromptExec, nil
 }
 
+// verifyBlockBucket rounds a variable-length speculative candidate block up to an even
+// bucket size (2, 4, 6, ..., maxBlock) so dynamic-confidence rounds avoid padding short
+// blocks to maxBlock while keeping the compiled Verify executable cache tiny (<= 4 entries).
+func verifyBlockBucket(actualBlock, maxBlock int) int {
+	if actualBlock >= maxBlock || maxBlock <= 2 {
+		return maxBlock
+	}
+	bucket := (actualBlock + 1) &^ 1
+	if bucket < 2 {
+		bucket = 2
+	}
+	if bucket > maxBlock {
+		bucket = maxBlock
+	}
+	return bucket
+}
+
 func (r *generatorRunner) getDraftVerifyExec() (*model.Exec, error) {
 	if r.draftVerifyExec != nil {
 		return r.draftVerifyExec, nil
@@ -503,13 +520,36 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 				return genResult{}, err
 			}
 
-			// Pre-compile verifyExec outside timed decode window.
+			// 1. Propose candidate block [anchorToken, d_1, ..., d_{B-1}] using drafter.
+			proposeStart := time.Now()
+			proposeCPUStart := support.CPUTime()
+			candidateBlock, _, err := r.drafter.Propose(r.backend, anchorToken, anchorPos, pendingHidden)
+			proposeElapsed := time.Since(proposeStart)
+			proposeCPUElapsed := support.CPUTime() - proposeCPUStart
+			if pendingHidden != nil {
+				pendingHidden.FinalizeAll()
+				pendingHidden = nil
+			}
+			if err != nil {
+				return genResult{}, fmt.Errorf("draft Propose failed at pos %d: %w", anchorPos, err)
+			}
+
+			actualBlock := len(candidateBlock)
+			if actualBlock < 2 || actualBlock > blockSize {
+				return genResult{}, fmt.Errorf("draft Propose returned block length %d, expected [2, %d]", actualBlock, blockSize)
+			}
+			verifyLen := blockSize
+			if !hasHidden {
+				verifyLen = verifyBlockBucket(actualBlock, blockSize)
+			}
+
+			// Pre-compile verifyExec for this bucket length outside timed decode window.
 			cacheInputOffset := 2
 			if hasLinear {
 				cacheInputOffset = 3
 			}
 			verifyShapes := make([]shapes.Shape, cacheInputOffset+len(kvSerialized))
-			verifyShapes[0] = shapes.Make(dtypes.Int32, 1, blockSize)
+			verifyShapes[0] = shapes.Make(dtypes.Int32, 1, verifyLen)
 			verifyShapes[1] = shapes.Make(dtypes.Int32)
 			if hasLinear {
 				verifyShapes[2] = shapes.Make(dtypes.Int32)
@@ -527,26 +567,12 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			stepStart := time.Now()
 			stepCPUStart := support.CPUTime()
 
-			// 1. Propose candidate block [anchorToken, d_1, ..., d_{B-1}] using drafter.
-			candidateBlock, _, err := r.drafter.Propose(r.backend, anchorToken, anchorPos, pendingHidden)
-			if pendingHidden != nil {
-				pendingHidden.FinalizeAll()
-				pendingHidden = nil
-			}
-			if err != nil {
-				return genResult{}, fmt.Errorf("draft Propose failed at pos %d: %w", anchorPos, err)
-			}
-
-			// 2. Prepare verify inputs (pad dynamic-length candidateBlock to fixed blockSize;
+			// 2. Prepare verify inputs (pad dynamic-length candidateBlock to bucket verifyLen;
 			// skip buffer donation for wrapping sliding-window layers; linear-attention layers use
 			// history-buffered in-graph rollback and always donate).
-			actualBlock := len(candidateBlock)
-			if actualBlock < 2 || actualBlock > blockSize {
-				return genResult{}, fmt.Errorf("draft Propose returned block length %d, expected [2, %d]", actualBlock, blockSize)
-			}
-			verifyTokens := make([]int32, blockSize)
+			verifyTokens := make([]int32, verifyLen)
 			copy(verifyTokens, candidateBlock)
-			blockTensor := tensors.FromFlatDataAndDimensions(verifyTokens, 1, blockSize)
+			blockTensor := tensors.FromFlatDataAndDimensions(verifyTokens, 1, verifyLen)
 			posTensor := tensors.FromValue(int32(anchorPos))
 			var commitIdxTensor *tensors.Tensor
 			verifyInputs := make([]any, cacheInputOffset+len(kvSerialized))
@@ -569,11 +595,11 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 				needsWrapBackup := false
 				if !isLinear {
 					cacheSeqLen := kT.Shape().Dimensions[seqAxis]
-					// Only backup wrapping sliding-window slots if the cache lacks blockSize slots
-					// of headroom beyond SlidingWindow (when cacheSeqLen - sinkPos >= slidingWindow + blockSize,
+					// Only backup wrapping sliding-window slots if the cache lacks verifyLen slots
+					// of headroom beyond SlidingWindow (when cacheSeqLen - sinkPos >= slidingWindow + verifyLen,
 					// rejected draft slots only overwrite expired tokens strictly outside the window).
-					needsWrapBackup = anchorPos+blockSize > cacheSeqLen &&
-						(slidingWindow <= 0 || cacheSeqLen-sinkPos < slidingWindow+blockSize)
+					needsWrapBackup = anchorPos+verifyLen > cacheSeqLen &&
+						(slidingWindow <= 0 || cacheSeqLen-sinkPos < slidingWindow+verifyLen)
 				}
 				if needsWrapBackup {
 					if wrappedBackups == nil {
@@ -703,11 +729,11 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 
 			// 5. Restore any ring-buffer KV slots overwritten by rejected/truncated draft tokens.
 			if len(wrappedBackups) > 0 {
-				if numCommitted < blockSize {
+				if numCommitted < verifyLen {
 					if err := restoreWrappedKVSlotsBench(
 						kvCacheTensors, wrappedBackups,
 						r.kvCacheConfig.Layout, r.kvCacheConfig.SinkPositions,
-						anchorPos+numCommitted, anchorPos+blockSize,
+						anchorPos+numCommitted, anchorPos+verifyLen,
 					); err != nil {
 						if verifyHidden != nil {
 							verifyHidden.FinalizeAll()
@@ -727,8 +753,8 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 				if verifyHidden != nil {
 					verifyHidden.FinalizeAll()
 				}
-				decodeTime += time.Since(stepStart)
-				decodeCPUTime += support.CPUTime() - stepCPUStart
+				decodeTime += proposeElapsed + time.Since(stepStart)
+				decodeCPUTime += proposeCPUElapsed + (support.CPUTime() - stepCPUStart)
 				break
 			}
 
@@ -738,8 +764,8 @@ func (r *generatorRunner) generateWithDraft(record promptExample, maxPromptToken
 			// keeping a single fixed-shape Draft graph / CUDA Graph across all verify steps.
 			pendingHidden = verifyHidden
 
-			decodeTime += time.Since(stepStart)
-			decodeCPUTime += support.CPUTime() - stepCPUStart
+			decodeTime += proposeElapsed + time.Since(stepStart)
+			decodeCPUTime += proposeCPUElapsed + (support.CPUTime() - stepCPUStart)
 
 			anchorToken = nextAnchor
 			anchorPos += numCommitted
