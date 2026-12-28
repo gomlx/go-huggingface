@@ -7,8 +7,8 @@ require (
 	github.com/edsrzf/mmap-go v1.2.0
 	github.com/eliben/go-sentencepiece v0.7.0
 	github.com/gofrs/flock v0.13.0
-	github.com/gomlx/compute v0.1.46
-	github.com/gomlx/gomlx v0.28.53
+	github.com/gomlx/compute v0.1.47-0.20261228102112-4a1b7d23c6af
+	github.com/gomlx/gomlx v0.28.54-0.20261228105215-8a24a34ac0c3
 	github.com/google/uuid v1.6.0
 	github.com/parquet-go/parquet-go v0.29.0
 	github.com/pkg/errors v0.9.1
@@ -32,7 +32,7 @@ require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
-	github.com/gomlx/compute-cuda v0.1.11 // indirect
+	github.com/gomlx/compute-cuda v0.1.12-0.20261228102400-823cf4fce0a6 // indirect
 	github.com/gomlx/compute-onnx v0.1.47 // indirect
 	github.com/gomlx/go-darwinml v0.1.24 // indirect
 	github.com/gomlx/go-xla v0.4.46 // indirect

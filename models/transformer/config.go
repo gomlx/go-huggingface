@@ -27,7 +27,8 @@ type Config struct {
 	OutputMultiplier      float64  `json:"output_multiplier"`
 	LayerRoPETheta        []float64 `json:"layer_rope_theta"`
 
-	QuantizationConfig *QuantizationConfig `json:"quantization_config"`
+	QuantizationConfig    *QuantizationConfig          `json:"quantization_config"`
+	PerTensorQuantization *PerTensorQuantizationConfig `json:"per_tensor_quantization"`
 
 	HiddenSizePerLayerInput int      `json:"hidden_size_per_layer_input"`
 	VocabSizePerLayerInput  int      `json:"vocab_size_per_layer_input"`
@@ -52,10 +53,10 @@ type Config struct {
 	// SlidingWindow is the size of the sliding window for sliding attention layers.
 	SlidingWindow int `json:"sliding_window"`
 
-	// LayerTypes: known values are "full_attention", "sliding_attention", "linear_attention"
+	// LayerTypes: known values are "full_attention", "sliding_attention", "linear_attention", "mlp"
 	LayerTypes []string `json:"layer_types"`
 
-	// Qwen3.5 / Hybrid Linear Attention (Gated DeltaNet) configuration.
+	// Qwen3.5 / Hybrid Linear Attention (Gated DeltaNet / Gated Delta Product) configuration.
 	AttnOutputGate        bool   `json:"attn_output_gate"`
 	FullAttentionInterval int    `json:"full_attention_interval"`
 	LinearConvKernelDim   int    `json:"linear_conv_kernel_dim"`
@@ -63,8 +64,20 @@ type Config struct {
 	LinearValueHeadDim    int    `json:"linear_value_head_dim"`
 	LinearNumKeyHeads     int    `json:"linear_num_key_heads"`
 	LinearNumValueHeads   int    `json:"linear_num_value_heads"`
+	LinearNumHouseholder  int    `json:"linear_num_householder"`
 	MambaSSMDType         string `json:"mamba_ssm_dtype"`
 	TieWordEmbeddings     *bool  `json:"tie_word_embeddings"`
+
+	// Dory2.0 looped / latent-recurrent transformer configuration.
+	NumInputLayers             int    `json:"n_input_layers"`
+	NumRecurrentLayers         int    `json:"n_recurrent_layers"`
+	NumOutputLayers            int    `json:"n_output_layers"`
+	NumRecurrentLoops          int    `json:"n_recurrent_loops"`
+	RecurrentKVCacheMode       string `json:"recurrent_kv_cache_mode"`
+	LoopConditioningHiddenSize int    `json:"loop_conditioning_hidden_size"`
+	LoopConditioningMaxLoops   int    `json:"loop_conditioning_max_loops"`
+	LoopAdapterRank            int    `json:"loop_adapter_rank"`
+	LoopInputMixing            *bool  `json:"loop_input_mixing"`
 
 	Extra map[string]any `json:"-"`
 }
@@ -95,6 +108,16 @@ type QuantizationConfig struct {
 type QuantizedLayerSpec struct {
 	QuantAlgo string `json:"quant_algo"`
 	GroupSize int    `json:"group_size"`
+}
+
+// PerTensorQuantizationConfig captures per-matrix mixed-precision quantization metadata
+// (e.g. NVIDIA Dory2.0 NVFP4 checkpoints combining NVFP4, MXFP8, and BF16 matrices).
+type PerTensorQuantizationConfig struct {
+	Version     int    `json:"version"`
+	Recipe      string `json:"recipe"`
+	Allocation  string `json:"allocation"`
+	Activations string `json:"activations"`
+	Execution   string `json:"execution"`
 }
 
 func (c *Config) unmarshalSection(data []byte) error {

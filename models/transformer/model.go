@@ -49,10 +49,12 @@ type Model struct {
 	parsedGGUF          *gguf.File
 	approximateGelu     *bool
 	forceFloat32        bool
-	dtypeOverride       dtypes.DType
-	kvCacheDType        dtypes.DType
-	onlyLastTokenLogits bool
-	draftBlockSize      int
+	dtypeOverride        dtypes.DType
+	kvCacheDType         dtypes.DType
+	onlyLastTokenLogits  bool
+	draftBlockSize       int
+	numRecurrentLoops    int
+	recurrentKVCacheMode string
 
 	tokenizer tokenizers.Tokenizer
 	KVCache   *mltransformer.KVCache
@@ -130,6 +132,42 @@ func (m *Model) WithDraftBlockSize(blockSize int) *Model {
 // DraftBlockSize returns the configured speculative decoding block size (0 if disabled).
 func (m *Model) DraftBlockSize() int {
 	return m.draftBlockSize
+}
+
+// WithNumRecurrentLoops overrides the number of recurrent loops executed by looped transformer
+// models (e.g. 1..4 for NVIDIA Dory2.0). Passing <= 0 restores the model config default.
+func (m *Model) WithNumRecurrentLoops(loops int) *Model {
+	m.numRecurrentLoops = loops
+	return m
+}
+
+// NumRecurrentLoops returns the effective number of recurrent loops configured for looped models.
+func (m *Model) NumRecurrentLoops() int {
+	if m.numRecurrentLoops > 0 {
+		return m.numRecurrentLoops
+	}
+	if m.Config.NumRecurrentLoops > 0 {
+		return m.Config.NumRecurrentLoops
+	}
+	return 1
+}
+
+// WithRecurrentKVCacheMode overrides how recurrent attention layers cache KV entries across loops
+// ("per_loop" or "last_loop"). Passing "" restores the model config default.
+func (m *Model) WithRecurrentKVCacheMode(mode string) *Model {
+	m.recurrentKVCacheMode = mode
+	return m
+}
+
+// RecurrentKVCacheMode returns the effective recurrent KV cache mode ("per_loop" or "last_loop").
+func (m *Model) RecurrentKVCacheMode() string {
+	if m.recurrentKVCacheMode != "" {
+		return m.recurrentKVCacheMode
+	}
+	if m.Config.RecurrentKVCacheMode != "" {
+		return m.Config.RecurrentKVCacheMode
+	}
+	return mltransformer.RecurrentKVCachePerLoop
 }
 
 // WithMMap configures whether to use memory-mapped files (mmap) when reading tensors,
@@ -321,6 +359,7 @@ func (m *Model) detectCausalMask() bool {
 	switch modelType {
 	case "gemma", "gemma2", "gemma3", "gemma3_text", "gemma4", "gemma4_text",
 		"muse_glimmer", "muse_glimmer_text", "muse-glimmer",
+		"dory2",
 		"llama", "mistral", "qwen", "qwen2", "qwen3", "qwen3_5", "qwen3_5_text", "qwen35",
 		"gpt2", "gpt_neox", "opt", "phi", "phi3", "starcoder", "starcoder2", "falcon", "deepseek":
 		return true
@@ -393,7 +432,7 @@ func (m *Model) LoadStoreFiltered(backend compute.Backend, store *model.Store, f
 			tensorAndName.Tensor.FinalizeAll()
 			continue
 		}
-		scopePath, varName, ok := mapTensorName(tensorAndName.Name)
+		scopePath, varName, ok := m.mapTensorName(tensorAndName.Name)
 		if !ok {
 			tensorAndName.Tensor.FinalizeAll()
 			name := strings.TrimPrefix(tensorAndName.Name, "model.")
@@ -564,10 +603,20 @@ func (m *Model) estimateSizeFromIndex() {
 	}
 }
 
+// mapTensorName maps safetensors tensor names to GoMLX context variable names,
+// using m.Config.LayerTypes when needed to disambiguate layer-type-specific names (e.g. Dory2.0 mixers).
+func (m *Model) mapTensorName(safetensorsName string) (scopePath []string, varName string, ok bool) {
+	return mapTensorNameWithLayerTypes(safetensorsName, m.Config.LayerTypes)
+}
+
 // mapTensorName maps safetensors tensor names to GoMLX context variable names
 // HF format (e.g. LLaMA/Gemma): layers.{N}.{component}.weight
 // GoMLX format: layer_{N}/{component}/rms_norm/scale, layer_{N}/self_attn/..., etc.
 func mapTensorName(safetensorsName string) (scopePath []string, varName string, ok bool) {
+	return mapTensorNameWithLayerTypes(safetensorsName, nil)
+}
+
+func mapTensorNameWithLayerTypes(safetensorsName string, layerTypes []string) (scopePath []string, varName string, ok bool) {
 	for {
 		old := safetensorsName
 		safetensorsName = strings.TrimPrefix(safetensorsName, "model.")
@@ -653,11 +702,47 @@ func mapTensorName(safetensorsName string) (scopePath []string, varName string, 
 	if safetensorsName == "per_layer_projection_norm.weight" {
 		return []string{"per_layer_projection_norm", "rms_norm"}, "scale", true
 	}
-	if safetensorsName == "norm.weight" {
+	if safetensorsName == "norm.weight" || safetensorsName == "norm_f.weight" {
 		return []string{"final_norm", "rms_norm"}, "scale", true
 	}
 	if safetensorsName == "lm_head.weight" {
 		return []string{"output", "dense"}, "weights", true
+	}
+
+	// Dory2.0 top-level looped-transformer weights.
+	switch safetensorsName {
+	case "loop_conditioner.mlp.0.weight":
+		return []string{"loop_conditioner", "mlp_0", "dense"}, "weights", true
+	case "loop_conditioner.mlp.0.bias":
+		return []string{"loop_conditioner", "mlp_0", "dense"}, "biases", true
+	case "loop_conditioner.mlp.2.weight":
+		return []string{"loop_conditioner", "mlp_2", "dense"}, "weights", true
+	case "loop_conditioner.mlp.2.bias":
+		return []string{"loop_conditioner", "mlp_2", "dense"}, "biases", true
+	case "loop_seam.entry_norm.weight":
+		return []string{"loop_seam", "entry_norm", "rms_norm"}, "scale", true
+	case "loop_seam.entry_gamma.weight":
+		return []string{"loop_seam", "entry_gamma", "dense"}, "weights", true
+	case "loop_seam.entry_gamma.bias":
+		return []string{"loop_seam", "entry_gamma", "dense"}, "biases", true
+	case "loop_seam.entry_beta.weight":
+		return []string{"loop_seam", "entry_beta", "dense"}, "weights", true
+	case "loop_seam.entry_beta.bias":
+		return []string{"loop_seam", "entry_beta", "dense"}, "biases", true
+	case "loop_seam.exit_gate.weight":
+		return []string{"loop_seam", "exit_gate", "dense"}, "weights", true
+	case "loop_seam.exit_gate.bias":
+		return []string{"loop_seam", "exit_gate", "dense"}, "biases", true
+	case "loop_seam.input_mix.weight":
+		return []string{"loop_seam", "input_mix", "dense"}, "weights", true
+	case "loop_seam.input_mix.bias":
+		return []string{"loop_seam", "input_mix", "dense"}, "biases", true
+	case "state_update.proj.weight":
+		return []string{"state_update", "proj", "dense"}, "weights", true
+	case "state_update.proj.bias":
+		return []string{"state_update", "proj", "dense"}, "biases", true
+	case "state_update.base_alpha_raw":
+		return []string{"state_update"}, "base_alpha_raw", true
 	}
 
 	var layerNum int
@@ -668,7 +753,7 @@ func mapTensorName(safetensorsName string) (scopePath []string, varName string, 
 		layerScope := fmt.Sprintf("layer_%d", layerNum)
 
 		switch component {
-		case "input_layernorm.weight":
+		case "input_layernorm.weight", "norm.weight":
 			return []string{layerScope, "input_norm", "rms_norm"}, "scale", true
 		case "post_attention_layernorm.weight":
 			return []string{layerScope, "post_attention_norm", "rms_norm"}, "scale", true
@@ -730,6 +815,81 @@ func mapTensorName(safetensorsName string) (scopePath []string, varName string, 
 			return []string{layerScope, "linear_attn"}, "dt_bias", true
 		case "norm.weight":
 			return []string{layerScope, "linear_attn", "norm"}, "weight", true
+		}
+	}
+
+	// Parse Dory2.0 per-layer loop conditioning weights.
+	if n, err := fmt.Sscanf(safetensorsName, "layers.%d.loop_conditioning.%s", &layerNum, &sub1); n == 2 && err == nil {
+		layerScope := fmt.Sprintf("layer_%d", layerNum)
+		switch sub1 {
+		case "gamma_head.weight":
+			return []string{layerScope, "loop_conditioning", "gamma_head", "dense"}, "weights", true
+		case "gamma_head.bias":
+			return []string{layerScope, "loop_conditioning", "gamma_head", "dense"}, "biases", true
+		case "beta_head.weight":
+			return []string{layerScope, "loop_conditioning", "beta_head", "dense"}, "weights", true
+		case "beta_head.bias":
+			return []string{layerScope, "loop_conditioning", "beta_head", "dense"}, "biases", true
+		case "gate_head.weight":
+			return []string{layerScope, "loop_conditioning", "gate_head", "dense"}, "weights", true
+		case "gate_head.bias":
+			return []string{layerScope, "loop_conditioning", "gate_head", "dense"}, "biases", true
+		case "adapter_gate.weight":
+			return []string{layerScope, "loop_conditioning", "adapter_gate", "dense"}, "weights", true
+		case "adapter_gate.bias":
+			return []string{layerScope, "loop_conditioning", "adapter_gate", "dense"}, "biases", true
+		case "up_proj.weight":
+			return []string{layerScope, "loop_conditioning", "up_proj", "dense"}, "weights", true
+		case "down_proj.weight":
+			return []string{layerScope, "loop_conditioning", "down_proj", "dense"}, "weights", true
+		}
+	}
+
+	// Parse Dory2.0 per-layer mixer weights (linear_attention GDP, full_attention NoPE GQA, or mlp).
+	if n, err := fmt.Sscanf(safetensorsName, "layers.%d.mixer.%s", &layerNum, &sub1); n == 2 && err == nil {
+		layerScope := fmt.Sprintf("layer_%d", layerNum)
+		layerType := ""
+		if layerNum >= 0 && layerNum < len(layerTypes) {
+			layerType = layerTypes[layerNum]
+		}
+		switch sub1 {
+		case "up_proj.weight":
+			return []string{layerScope, "mlp", "up_proj", "dense"}, "weights", true
+		case "down_proj.weight":
+			return []string{layerScope, "mlp", "down_proj", "dense"}, "weights", true
+		case "o_proj.weight":
+			return []string{layerScope, "self_attn", "MultiHeadAttention", "output", "dense"}, "weights", true
+		case "z_proj.weight":
+			return []string{layerScope, "linear_attn", "z_proj", "dense"}, "weights", true
+		case "b_proj.weight":
+			return []string{layerScope, "linear_attn", "b_proj", "dense"}, "weights", true
+		case "a_proj.weight":
+			return []string{layerScope, "linear_attn", "a_proj", "dense"}, "weights", true
+		case "out_proj.weight":
+			return []string{layerScope, "linear_attn", "out_proj", "dense"}, "weights", true
+		case "conv1d.weight":
+			return []string{layerScope, "linear_attn"}, "conv1d_weight", true
+		case "A_log":
+			return []string{layerScope, "linear_attn"}, "A_log", true
+		case "dt_bias":
+			return []string{layerScope, "linear_attn"}, "dt_bias", true
+		case "norm.weight":
+			return []string{layerScope, "linear_attn", "norm"}, "weight", true
+		case "q_proj.weight":
+			if layerType == "full_attention" {
+				return []string{layerScope, "self_attn", "MultiHeadAttention", "query", "dense"}, "weights", true
+			}
+			return []string{layerScope, "linear_attn", "q_proj", "dense"}, "weights", true
+		case "k_proj.weight":
+			if layerType == "full_attention" {
+				return []string{layerScope, "self_attn", "MultiHeadAttention", "key", "dense"}, "weights", true
+			}
+			return []string{layerScope, "linear_attn", "k_proj", "dense"}, "weights", true
+		case "v_proj.weight":
+			if layerType == "full_attention" {
+				return []string{layerScope, "self_attn", "MultiHeadAttention", "value", "dense"}, "weights", true
+			}
+			return []string{layerScope, "linear_attn", "v_proj", "dense"}, "weights", true
 		}
 	}
 

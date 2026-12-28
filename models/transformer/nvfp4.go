@@ -44,8 +44,23 @@ var fp8E4M3FNTable = func() [256]float32 {
 	return lut
 }()
 
-// isNVFP4 reports whether the model's config.json declares a ModelOpt NVFP4 quantization recipe.
+// e8m0Table maps each 8-bit OCP MX E8M0 shared exponent byte to its Float32 value:
+// 2^(byte - 127) for 0..254, and NaN for 255.
+var e8m0Table = func() [256]float32 {
+	var lut [256]float32
+	for i := range 255 {
+		lut[i] = float32(math.Ldexp(1.0, i-127))
+	}
+	lut[255] = float32(math.NaN())
+	return lut
+}()
+
+// isNVFP4 reports whether the model's config.json declares a ModelOpt NVFP4 or per-tensor
+// mixed-precision (NVFP4/MXFP8/BF16) quantization recipe.
 func (m *Model) isNVFP4() bool {
+	if m.Config.PerTensorQuantization != nil {
+		return true
+	}
 	qc := m.Config.QuantizationConfig
 	if qc == nil {
 		return false
@@ -108,7 +123,7 @@ func (m *Model) loadStoreNVFP4(backend compute.Backend, store *model.Store, filt
 			strings.HasSuffix(tensorName, ".input_scale") {
 			continue
 		}
-		scopePath, varName, ok := mapTensorName(tensorName)
+		scopePath, varName, ok := m.mapTensorName(tensorName)
 		if !ok {
 			continue
 		}
@@ -232,6 +247,47 @@ func (m *Model) loadStoreNVFP4(backend compute.Backend, store *model.Store, filt
 				continue
 			}
 
+			scaleShard := weightMap[entry.scaleName]
+			scaleReader, err := getReader(scaleShard)
+			if err != nil {
+				return errors.WithMessagef(err, "failed opening scale shard %q for %q", scaleShard, entry.scaleName)
+			}
+			scaleMeta, scaleRaw, err := scaleReader.ReadTensorRawBytes(entry.scaleName)
+			if err != nil {
+				return errors.WithMessagef(err, "failed reading weight_scale %q", entry.scaleName)
+			}
+
+			wMeta := reader.Header.Tensors[entry.tensorName]
+			if wMeta != nil && (strings.EqualFold(wMeta.Dtype, "F8_E4M3") || strings.EqualFold(wMeta.Dtype, "F8_E4M3FN")) {
+				// MXFP8 quantized weight: F8_E4M3 [N, K] + U8 E8M0 block-32 scale [N, K/32].
+				// Decode to BFloat16 (or Float32 when forceFloat32 is set) at load time so all backends
+				// execute it natively while NVFP4 matrices stay compressed as compute.QuantFP4.
+				_, wRaw, err := reader.ReadTensorRawBytes(entry.tensorName)
+				if err != nil {
+					return errors.WithMessagef(err, "failed reading MXFP8 weight %q", entry.tensorName)
+				}
+				decoded, err := decodeMXFP8Tensor(wMeta, wRaw, scaleMeta, scaleRaw, m.forceFloat32)
+				if err != nil {
+					return errors.WithMessagef(err, "failed decoding MXFP8 weight %q", entry.tensorName)
+				}
+				if backend != nil {
+					if err := decoded.ToDevice(backend, 0); err != nil {
+						decoded.FinalizeAll()
+						return errors.WithMessagef(err, "failed transferring MXFP8 weight %q to device", entry.tensorName)
+					}
+				}
+				sh := decoded.Shape()
+				totalParams += int64(sh.Size())
+				totalBytes += int64(sh.ByteSize())
+
+				subScope := store.RootScope()
+				for _, part := range entry.scopePath {
+					subScope = subScope.In("%s", part)
+				}
+				subScope.VariableWithValue(entry.varName, decoded)
+				continue
+			}
+
 			// NVFP4 quantized weight: packed Uint8 [N, K/2] + F8_E4M3 [N, K/16] + optional F32 scale_2.
 			wTensor, err := reader.ReadTensor(backend, entry.tensorName)
 			if err != nil {
@@ -240,18 +296,6 @@ func (m *Model) loadStoreNVFP4(backend compute.Backend, store *model.Store, filt
 			if wTensor.DType() != dtypes.Uint8 || wTensor.Rank() != 2 {
 				wTensor.FinalizeAll()
 				return errors.Errorf("expected 2D Uint8 packed NVFP4 weight for %q, got %s", entry.tensorName, wTensor.Shape())
-			}
-
-			scaleShard := weightMap[entry.scaleName]
-			scaleReader, err := getReader(scaleShard)
-			if err != nil {
-				wTensor.FinalizeAll()
-				return errors.WithMessagef(err, "failed opening scale shard %q for %q", scaleShard, entry.scaleName)
-			}
-			scaleMeta, scaleRaw, err := scaleReader.ReadTensorRawBytes(entry.scaleName)
-			if err != nil {
-				wTensor.FinalizeAll()
-				return errors.WithMessagef(err, "failed reading NVFP4 weight_scale %q", entry.scaleName)
 			}
 
 			scale2 := float32(1.0)
@@ -384,6 +428,70 @@ func decodeNVFP4ScaleTensor(meta *safetensors.TensorMetadata, raw []byte, scale2
 		parallelChunkBytes(nElems, func(start, end int) {
 			for i := start; i < end; i++ {
 				dst[i] = scaledBF16[raw[i]]
+			}
+		})
+	})
+	return out, nil
+}
+
+// decodeMXFP8Tensor decodes an OCP MXFP8 2D weight tensor (F8_E4M3 [N, K] + U8 E8M0 block scales
+// [N, K/blockSize], typically blockSize=32) into a BFloat16 (or Float32 when forceFloat32 is true)
+// host tensor of shape [N, K].
+func decodeMXFP8Tensor(
+	wMeta *safetensors.TensorMetadata, wRaw []byte,
+	scaleMeta *safetensors.TensorMetadata, scaleRaw []byte,
+	forceFloat32 bool,
+) (*tensors.Tensor, error) {
+	if len(wMeta.Shape) != 2 || len(scaleMeta.Shape) != 2 {
+		return nil, errors.Errorf("MXFP8 requires 2D weight %v and 2D scale %v", wMeta.Shape, scaleMeta.Shape)
+	}
+	if !strings.EqualFold(scaleMeta.Dtype, "U8") && !strings.EqualFold(scaleMeta.Dtype, "F8_E8M0") {
+		return nil, errors.Errorf("unsupported MXFP8 weight_scale dtype %q (expected U8 E8M0)", scaleMeta.Dtype)
+	}
+	nRows, nCols := wMeta.Shape[0], wMeta.Shape[1]
+	sRows, numBlocks := scaleMeta.Shape[0], scaleMeta.Shape[1]
+	if sRows != nRows || numBlocks <= 0 || nCols%numBlocks != 0 {
+		return nil, errors.Errorf("MXFP8 weight shape %v incompatible with scale shape %v", wMeta.Shape, scaleMeta.Shape)
+	}
+	if len(wRaw) != nRows*nCols {
+		return nil, errors.Errorf("MXFP8 weight byte length %d != %d", len(wRaw), nRows*nCols)
+	}
+	if len(scaleRaw) != sRows*numBlocks {
+		return nil, errors.Errorf("MXFP8 scale byte length %d != %d", len(scaleRaw), sRows*numBlocks)
+	}
+	blockSize := nCols / numBlocks
+
+	if forceFloat32 {
+		out := tensors.FromShape(shapes.Make(dtypes.Float32, nRows, nCols))
+		_ = out.MutableFlatData(func(dstAny any) {
+			dst := dstAny.([]float32)
+			parallelChunkBytes(nRows*numBlocks, func(startBlk, endBlk int) {
+				for flatBlk := startBlk; flatBlk < endBlk; flatBlk++ {
+					scale := e8m0Table[scaleRaw[flatBlk]]
+					base := flatBlk * blockSize
+					src := wRaw[base : base+blockSize]
+					d := dst[base : base+blockSize]
+					for j := range blockSize {
+						d[j] = fp8E4M3FNTable[src[j]] * scale
+					}
+				}
+			})
+		})
+		return out, nil
+	}
+
+	out := tensors.FromShape(shapes.Make(dtypes.BFloat16, nRows, nCols))
+	_ = out.MutableFlatData(func(dstAny any) {
+		dst := dstAny.([]bfloat16.BFloat16)
+		parallelChunkBytes(nRows*numBlocks, func(startBlk, endBlk int) {
+			for flatBlk := startBlk; flatBlk < endBlk; flatBlk++ {
+				scale := e8m0Table[scaleRaw[flatBlk]]
+				base := flatBlk * blockSize
+				src := wRaw[base : base+blockSize]
+				d := dst[base : base+blockSize]
+				for j := range blockSize {
+					d[j] = bfloat16.FromFloat32(fp8E4M3FNTable[src[j]] * scale)
+				}
 			}
 		})
 	})

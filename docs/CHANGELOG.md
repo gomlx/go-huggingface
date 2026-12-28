@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- 2026/12/28:
+  - `benchmarks/generate`:
+    - Added even bucketed speculative verify length (`verifyBlockBucket`: `2, 4, 6, ..., maxBlock`) in `draft.go` so dynamic-confidence `loop_draft` rounds avoid padding short blocks to `maxBlock` while maintaining stable CUDA Graph replay.
+    - Wired shared unconditioned input-block draft prefill (`LoopDrafter.{InputCaptureLayer,CompilePrefillFromInputH,PrefillFromInputH}`) into `benchmarks/generate/draft.go`, skipping Dory2.0's 14 unconditioned input layers during `loop_draft` prefill (`-5%` to `-14%` TTFT with bit-exact parity).
+
+- 2026/12/27:
+  - `tokenizers/hftokenizer`:
+    - Added `"pixtral"` GGUF BPE pre-tokenizer (`tokenizer.ggml.pre = "pixtral"`) matching Dory2.0's `tokenizer.json`, with unit test `TestNewFromGGUF_PixtralPreTokenizer` in `gguf_test.go`.
+  - `models/transformer`, `benchmarks/generate`:
+    - Added full support for NVIDIA Dory2.0 (`model_type: "dory2"`, `Dory2ForCausalLM`) across all three checkpoint formats: `nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16` (BF16 SafeTensors), `nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF` (BF16 GGUF), and `nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4` (per-matrix mixed-precision NVFP4 + MXFP8 + BF16 SafeTensors).
+    - Added `PerTensorQuantizationConfig` and Dory2.0 looped/GDP config fields (`n_input_layers`, `n_recurrent_layers`, `n_output_layers`, `n_recurrent_loops`, `recurrent_kv_cache_mode`, `loop_conditioning_hidden_size`, `loop_conditioning_max_loops`, `loop_adapter_rank`, `loop_input_mixing`, `linear_num_householder`) to `Config`, plus `Model.WithNumRecurrentLoops` and `Model.WithRecurrentKVCacheMode` overrides.
+    - Extended `nvfp4.go` (`loadStoreNVFP4`, `decodeMXFP8Tensor`, `e8m0Table`) to load per-tensor mixed-precision checkpoints combining native `compute.QuantFP4` NVFP4 matrices, OCP MXFP8 matrices (`F8_E4M3` weights + `U8` E8M0 block-32 scales decoded to `BFloat16`/`Float32`), and `BFloat16` tensors.
+    - Added Dory2.0 SafeTensors and GGUF metadata/tensor mappings (`dory2.*` keys, `layer_pattern` `M`/`*`/`-`, top-level loop conditioner/seam/state-update tensors, per-layer loop conditioning heads/adapters, and separate GDP/attention/MLP mixer projections) and `ArchitectureDory2` wiring in `CreateGoMLXModel`. Added unit tests in `dory2_test.go`.
+    - Added `-loops`, `-recurrent_kv_cache_mode`, `-draft_loops`, and `-draft_confidence` flags to `benchmarks/generate` for looped transformer benchmarking and fixed or confidence-gated dynamic self-speculative `loop_draft` decoding.
+    - Added self-speculative `loop_draft` decoding support for Dory2.0 (`Model.CanLoopDraft()`, `Model.NewLoopDrafter()`, `Model.ForwardSpeculative()` in `models/transformer/transformer.go`), auto-enabled under `-draft=#auto` (or explicitly via `-draft=loop_draft`) in `benchmarks/generate` with `-draft_loops=1`, default `-draft_block=4` (1 anchor + 3 draft tokens), history-buffered linear-state rollback, and shared donated weights (`Store.WithKeepUnusedOnDonate(true)`).
+
 - 2026/12/25:
   - `modeltests`:
     - Relaxed parity tolerances for `timestral` (`max_abs_diff: 0.1`, ~0.4% relative on `[-26, 26]` outputs) and `facebook-mms-tts-eng` (`min_cosine_sim: 0.985`, `max_rmse: 0.02`, `max_abs_diff: 0.55`) and added optional `comment` fields to `TimeSeriesSpec` / `TTSTolerances` documenting that default TF32 Tensor Core rounding on CUDA/XLA causes harmless numeric drift (strict FP32 via `cuda:notf32` matches `go` and PyTorch CPU).

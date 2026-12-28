@@ -113,6 +113,8 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			arch = mltransformer.ArchitectureQwen35
 		case "muse_glimmer", "muse_glimmer_text", "muse-glimmer":
 			arch = mltransformer.ArchitectureMuseGlimmer
+		case "dory2":
+			arch = mltransformer.ArchitectureDory2
 		default:
 			arch = mltransformer.ArchitectureGemma3
 		}
@@ -136,7 +138,10 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			tm.WithRMSNormOffset(0.0)
 			tm.WithQueryKeyScale(1.0)
 		}
-		if arch == mltransformer.ArchitectureMuseGlimmer {
+		if arch == mltransformer.ArchitectureDory2 {
+			// Dory2.0 full-attention layers use NoPE (no positional embeddings).
+			tm.WithPositionalEncoder(nil)
+		} else if arch == mltransformer.ArchitectureMuseGlimmer {
 			// Muse Glimmer uses scaleless RMSNorm on token embeddings (no sqrt(hidden_size) scaling),
 			// distinct post_norm_eps (default 1e-8) on post-attention/post-FFN sandwich norms,
 			// final RMSNorm without +1 offset, and final logit scaling before tanh softcapping.
@@ -207,6 +212,63 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 				WithLinearNumValueHeads(numValueHeads).
 				WithLinearStateDType(stateDType)
 		}
+		if arch == mltransformer.ArchitectureDory2 {
+			// Dory2.0 uses standard one-centered RMSNorm (offset=0), NoPE attention,
+			// Gated Delta Product (GDP) linear attention with interleaved Q/K head groups,
+			// and elastic latent recurrence over its shared recurrent block.
+			tm.WithRMSNormOffset(0.0).
+				WithLinearTiledKVHeads(false)
+			convKernelDim := m.Config.LinearConvKernelDim
+			if convKernelDim == 0 {
+				convKernelDim = 4
+			}
+			keyHeadDim := m.Config.LinearKeyHeadDim
+			if keyHeadDim == 0 {
+				keyHeadDim = 64
+			}
+			valueHeadDim := m.Config.LinearValueHeadDim
+			if valueHeadDim == 0 {
+				valueHeadDim = 32
+			}
+			numKeyHeads := m.Config.LinearNumKeyHeads
+			if numKeyHeads == 0 {
+				numKeyHeads = 8
+			}
+			numValueHeads := m.Config.LinearNumValueHeads
+			if numValueHeads == 0 {
+				numValueHeads = 96
+			}
+			numHouseholder := m.Config.LinearNumHouseholder
+			if numHouseholder == 0 {
+				numHouseholder = 3
+			}
+			stateDType := dtypes.Float32
+			if m.Config.MambaSSMDType == "bfloat16" {
+				stateDType = dtypes.BFloat16
+			} else if m.Config.MambaSSMDType == "float16" {
+				stateDType = dtypes.Float16
+			}
+			loopInputMixing := true
+			if m.Config.LoopInputMixing != nil {
+				loopInputMixing = *m.Config.LoopInputMixing
+			}
+			tm.WithLinearConvKernelDim(convKernelDim).
+				WithLinearKeyHeadDim(keyHeadDim).
+				WithLinearValueHeadDim(valueHeadDim).
+				WithLinearNumKeyHeads(numKeyHeads).
+				WithLinearNumValueHeads(numValueHeads).
+				WithLinearNumHouseholder(numHouseholder).
+				WithLinearStateDType(stateDType).
+				WithNumInputLayers(m.Config.NumInputLayers).
+				WithNumRecurrentLayers(m.Config.NumRecurrentLayers).
+				WithNumOutputLayers(m.Config.NumOutputLayers).
+				WithNumRecurrentLoops(m.NumRecurrentLoops()).
+				WithRecurrentKVCacheMode(m.RecurrentKVCacheMode()).
+				WithLoopConditioningHiddenSize(m.Config.LoopConditioningHiddenSize).
+				WithLoopConditioningMaxLoops(m.Config.LoopConditioningMaxLoops).
+				WithLoopAdapterRank(m.Config.LoopAdapterRank).
+				WithLoopInputMixing(loopInputMixing)
+		}
 		if m.Config.QueryPreAttnScalar > 0 {
 			tm.WithQueryKeyScale(1.0 / math.Sqrt(m.Config.QueryPreAttnScalar))
 		}
@@ -224,6 +286,8 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 					layerTypes[i] = mltransformer.LocalLayer
 				case "linear_attention":
 					layerTypes[i] = mltransformer.LinearLayer
+				case "mlp":
+					layerTypes[i] = mltransformer.MLPLayer
 				default:
 					layerTypes[i] = mltransformer.GlobalLayer
 				}
@@ -256,7 +320,10 @@ func (m *Model) CreateGoMLXModel(scope *model.Scope) *mltransformer.Model {
 			tm.WithLayerTypes(layerTypes)
 		}
 
-		if arch == mltransformer.ArchitectureMuseGlimmer {
+		if arch == mltransformer.ArchitectureDory2 {
+			// Dory2.0 full-attention layers use NoPE (no positional embeddings).
+			tm.WithPositionalEncoder(nil)
+		} else if arch == mltransformer.ArchitectureMuseGlimmer {
 			// Muse Glimmer uses iRoPE: sliding_attention layers apply RoPE (interleaved in GGUF,
 			// NEOX split-half in HuggingFace safetensors), while full_attention layers use NoPE
 			// (no positional encoding). Leave default posEncoder nil and assign per-layer RoPE
@@ -512,14 +579,49 @@ func (m *Model) ForwardWithHiddenStates(
 	captureLayers []int,
 	onlyLastTokenLogits bool,
 ) (logits *graph.Node, capturedHidden *graph.Node, updatedCache mltransformer.KVCacheNodes) {
+	return m.ForwardSpeculative(scope, tokenIds, positionIds, seqLen, attentionMask, cache, nil, captureLayers, onlyLastTokenLogits)
+}
+
+// ForwardSpeculative performs a speculative decoding forward pass with optional linear-state
+// rollback via commitIdx (scalar Int32 in [0, blockSize-1], selecting the active starting slot
+// in history-buffered linear attention layers such as Dory2.0's Gated Delta Product) and optional
+// intermediate hidden-state capture for DFlash / DFlash2 drafters.
+func (m *Model) ForwardSpeculative(
+	scope *model.Scope,
+	tokenIds *graph.Node,
+	positionIds *graph.Node,
+	seqLen *graph.Node,
+	attentionMask *graph.Node,
+	cache mltransformer.KVCacheNodes,
+	commitIdx *graph.Node,
+	captureLayers []int,
+	onlyLastTokenLogits bool,
+) (logits *graph.Node, capturedHidden *graph.Node, updatedCache mltransformer.KVCacheNodes) {
 	tm := m.CreateGoMLXModel(scope)
 	opts := mltransformer.CallOptions{
-		PositionIds:         positionIds,
-		Cache:               cache,
-		SeqLen:              seqLen,
-		AttentionMask:       attentionMask,
-		OnlyLastTokenLogits: onlyLastTokenLogits,
-		CaptureHiddenLayers: captureLayers,
+		PositionIds:          positionIds,
+		Cache:                cache,
+		SeqLen:               seqLen,
+		AttentionMask:        attentionMask,
+		OnlyLastTokenLogits:  onlyLastTokenLogits,
+		CaptureHiddenLayers:  captureLayers,
+		LinearStateCommitIdx: commitIdx,
 	}
 	return tm.ForwardWithHiddenStates(tokenIds, opts)
+}
+
+// CanLoopDraft reports whether this model supports self-speculative loop drafting ("loop_draft"),
+// which runs the same model weights at a smaller loop count on a separate lightweight cache set
+// (e.g. NVIDIA Dory2.0 configured with NumRecurrentLoops() > 1).
+func (m *Model) CanLoopDraft() bool {
+	return m.Config.ModelType == "dory2" && m.NumRecurrentLoops() > 1
+}
+
+// NewLoopDrafter creates a self-speculative [mltransformer.LoopDrafter] sharing 100% of weights
+// from store (zero weight duplication) and drafting at draftLoops (default 1) with blockSize
+// (default 4, i.e., 1 anchor + 3 speculated tokens).
+func (m *Model) NewLoopDrafter(store *model.Store, draftLoops, blockSize int) *mltransformer.LoopDrafter {
+	tm := m.CreateGoMLXModel(store.RootScope())
+	tm.PopulateKVCacheConfigs()
+	return mltransformer.NewLoopDrafter(tm, draftLoops, blockSize)
 }
