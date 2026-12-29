@@ -4,10 +4,10 @@ go 1.27
 
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/gomlx/compute v0.1.47
-	github.com/gomlx/go-huggingface v0.4.55
-	github.com/gomlx/gomlx v0.28.54
-	github.com/gomlx/onnx-gomlx v0.5.51
+	github.com/gomlx/compute v0.1.48
+	github.com/gomlx/go-huggingface v0.4.56
+	github.com/gomlx/gomlx v0.28.55
+	github.com/gomlx/onnx-gomlx v0.5.52
 	github.com/stretchr/testify v1.11.1
 	k8s.io/klog/v2 v2.140.0
 )
@@ -27,11 +27,11 @@ require (
 	github.com/eliben/go-sentencepiece v0.7.0 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/gofrs/flock v0.13.0 // indirect
-	github.com/gomlx/compute-cuda v0.1.12 // indirect
-	github.com/gomlx/compute-onnx v0.1.48 // indirect
+	github.com/gomlx/compute-cuda v0.1.13 // indirect
+	github.com/gomlx/compute-onnx v0.1.49 // indirect
 	github.com/gomlx/exceptions v0.0.3 // indirect
-	github.com/gomlx/go-darwinml v0.1.25 // indirect
-	github.com/gomlx/go-xla v0.4.47 // indirect
+	github.com/gomlx/go-darwinml v0.1.26 // indirect
+	github.com/gomlx/go-xla v0.4.48 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.18.5 // indirect
 	github.com/lucasb-eyer/go-colorful v1.3.0 // indirect
