@@ -62,10 +62,10 @@ github.com/gomlx/compute-onnx v0.1.49 h1:ulnXHwStJdUy7qRpkf/u0dk8l6Cv0hm2qaAW5B7
 github.com/gomlx/compute-onnx v0.1.49/go.mod h1:u1HKYyYI4ofpnCnlCnE4LpzWxocbweSZVG4SNeqypkE=
 github.com/gomlx/go-darwinml v0.1.26 h1:UyjQRmcjMM286I0NxEvOw9ahyMeFZlaPUDixr4LxcIA=
 github.com/gomlx/go-darwinml v0.1.26/go.mod h1:HewV5rhSZPIN4LzIlCD2eUHPB9wxbgCYz9Xb0449rxw=
-github.com/gomlx/go-xla v0.4.48 h1:SmBgqATwaMbWljpNkPWDwhH9ijHG9Pj0XhfUFx6b0ng=
-github.com/gomlx/go-xla v0.4.48/go.mod h1:om+1iR4dzJyHle+Htlww3elbG5JGKlIqUEw23CxFRAY=
-github.com/gomlx/gomlx v0.28.55 h1:RYr1T9betJ+58JfIqlBw0SS54lwsSd5UKXc2aXoRLCA=
-github.com/gomlx/gomlx v0.28.55/go.mod h1:OUzbA4zru22KCa4927KV7ky+a1cLwYAX+T+9D0rbLFs=
+github.com/gomlx/go-xla v0.4.49 h1:/p/wArb4d01HDcwZweRaa3Y6dqYloUeSpeWOglP8d9o=
+github.com/gomlx/go-xla v0.4.49/go.mod h1:om+1iR4dzJyHle+Htlww3elbG5JGKlIqUEw23CxFRAY=
+github.com/gomlx/gomlx v0.28.56 h1:If0gZvSU0jAzWXY1Fm1Sykx33Bfh9jCm7Qb3Ng49t4M=
+github.com/gomlx/gomlx v0.28.56/go.mod h1:ZOl04qM8ioRmwZUajsRehx3uArgB1p80F96T+gNqzTg=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
